@@ -16,7 +16,7 @@ Each task ends with a runnable check and its own commit.
 | ID | Task | Needs | Done when |
 |---|---|---|---|
 | T4 | Graph, parallel, join, event log | T1 | ordering and resume tests pass |
-| T5 | Gates, approvals, clarification loop | T4 | rejected approval stops the run |
+| T5 | Gates, policies, approvals, clarification loop, impact analysis, task plan | T4 | rejected approval stops the run |
 | T6 | Retry, rollback, safe stop, re-planning | T5 | injected failures recover or stop |
 | T7 | Work copy with real compile and test | T6 | bad code fails the gate |
 | T8 | Scripted agents, metrics | T7 | one run completes end to end |
@@ -27,17 +27,19 @@ Each task ends with a runnable check and its own commit.
 |---|---|---|---|
 | T9 | Angular workflow page: graph state, approve, reject, metrics | T8 | a run is driven from the browser |
 | T10 | Greenfield, brownfield (link expiry), ambiguous ("make links safer") | T8 | three run reports |
-| T11 | Bedrock agent (optional) | T8 | one live run |
+| T11 | Bedrock agent; record its output for replay | T8 | each scenario has one live run |
 | T12 | CDK deploy to Lambda (optional) | T3 | `cdk synth` passes |
 | T13 | Setup, testing approach, summary, demo script | all | a fresh clone runs from the README |
 
 ## Cut order if short of time
 
 1. AWS deployment (keep `cdk synth`).
-2. Bedrock agent.
-3. Workflow page (use REST calls).
+2. Workflow page (use REST calls).
+3. Links page.
 
-Never cut: governance, three scenarios, tests.
+Never cut: governance, live LLM run, three scenarios, tests, final summary.
+
+T11 is done before T10 so scenarios record real output.
 
 ## 10-minute demo
 
