@@ -119,7 +119,7 @@ Node states: `PENDING`, `RUNNING`, `AWAITING_APPROVAL`, `SUCCEEDED`, `FAILED`, `
 
 ### Agents
 
-One interface, two modes. LLM mode (Claude on Amazon Bedrock) is the real agentic path and costs money. Replay mode reruns recorded LLM output so reviewers need no account. Both pass the same gates.
+One interface, two modes. LLM mode (Claude on Amazon Bedrock, Anthropic Java SDK, default model `global.anthropic.claude-opus-5-6`, configurable) is the real agentic path and costs money. Replay mode reruns recorded LLM output so reviewers need no account. Both pass the same gates.
 
 The engine is custom and small so that gates and re-planning are visible. AWS Step Functions would be the production candidate.
 
