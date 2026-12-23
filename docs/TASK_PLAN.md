@@ -1,58 +1,50 @@
 # Task plan
 
-Order follows dependencies. Each task ends with a runnable check and its own commit.
+Each task ends with a runnable check and its own commit.
 
-## Day 1: foundation and core service
+## Day 1: shortener
 
 | ID | Task | Needs | Done when |
 |---|---|---|---|
-| T0 | Install JDK 21, Maven, Docker | - | versions print |
-| T1 | Maven multi-module skeleton, CI | T0 | `mvn verify` passes |
-| T2 | Contracts and OpenAPI | T1 | spec validates |
-| T3 | `link-service` | T2 | unit and integration tests pass |
-| T4 | `redirect-service` | T3 | create then redirect works locally |
+| T0 | Install JDK 21, Maven, DynamoDB Local | - | versions print |
+| T1 | Maven skeleton (`shortener`, `orchestrator`), CI | T0 | `mvn verify` passes |
+| T2 | Create, redirect, analytics, disable | T1 | unit and integration tests pass |
+| T3 | Angular links page | T2 | create and view clicks in the browser |
 
 ## Day 2: orchestrator
 
 | ID | Task | Needs | Done when |
 |---|---|---|---|
-| T5 | Graph model, scheduler, parallel and join | T1 | ordering tests pass |
-| T6 | Event log, artifacts, resume | T5 | killed run resumes |
-| T7 | Gates, policies, approvals | T6 | blocked action stays blocked |
-| T8 | Retry, fallback, rollback, safe stop | T7 | failure injection tests pass |
-| T9 | Re-planning and metrics | T8 | design change reruns only descendants |
-| T10 | Scripted agent, then Bedrock agent | T7 | scripted run completes end to end |
+| T4 | Graph, parallel, join, event log | T1 | ordering and resume tests pass |
+| T5 | Gates, approvals, clarification loop | T4 | rejected approval stops the run |
+| T6 | Retry, rollback, safe stop, re-planning | T5 | injected failures recover or stop |
+| T7 | Work copy with real compile and test | T6 | bad code fails the gate |
+| T8 | Scripted agents, metrics | T7 | one run completes end to end |
 
-## Day 3: analytics, scenarios, delivery
+## Day 3: scenarios and delivery
 
 | ID | Task | Needs | Done when |
 |---|---|---|---|
-| T11 | `analytics-service` with SQS | T4 | duplicate events counted once |
-| T12 | Greenfield scenario | T4, T10 | run report produced |
-| T13 | Brownfield scenario: add link expiry | T12 | impact analysis lists affected modules and APIs |
-| T14 | Ambiguous scenario: "make links safer" | T12 | questions and assumptions recorded before design |
-| T15 | CDK stack | T11 | `cdk synth` passes |
-| T16 | Setup, testing approach, engineering summary | all | a fresh clone runs from the README |
+| T9 | Angular workflow page: graph state, approve, reject, metrics | T8 | a run is driven from the browser |
+| T10 | Greenfield, brownfield (link expiry), ambiguous ("make links safer") | T8 | three run reports |
+| T11 | Bedrock agent (optional) | T8 | one live run |
+| T12 | CDK deploy to Lambda (optional) | T3 | `cdk synth` passes |
+| T13 | Setup, testing approach, summary, demo script | all | a fresh clone runs from the README |
 
-## Testing
+## Cut order if short of time
 
-- Unit: code generation, URL validation, graph scheduling, state transitions.
-- Integration: services against DynamoDB Local and ElasticMQ.
-- End to end: create, redirect, stats.
-- Orchestrator: injected failures for each recovery path.
+1. AWS deployment (keep `cdk synth`).
+2. Bedrock agent.
+3. Workflow page (use REST calls).
 
-## If time runs short, cut in this order
+Never cut: governance, three scenarios, tests.
 
-1. Real AWS deployment (keep `cdk synth`).
-2. Bedrock agent (keep scripted).
-3. In-process cache and rate limiting.
+## 10-minute demo
 
-Never cut: orchestrator governance, the three scenarios, tests.
-
-## Risks
-
-| Risk | Mitigation |
+| Minutes | Show |
 |---|---|
-| Orchestrator takes longer than a day | Build T5 to T8 first; keep the graph small |
-| Scripted agents look staged | Record outputs from real runs; state the limitation |
-| AWS cost | Local by default; destroy after any demo |
+| 0-2 | Architecture and shortener |
+| 2-5 | Greenfield run with approval, injected failure, recovery |
+| 5-7 | Brownfield impact analysis, ambiguous clarification |
+| 7-9 | Parallel join, audit log, metrics |
+| 9-10 | Test evidence and limitations |

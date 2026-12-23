@@ -4,130 +4,98 @@ Status: proposed, awaiting review. No code exists yet.
 
 ## 1. Goal
 
-Two deliverables:
+A URL shortener, plus an orchestrator that drives agents through the software lifecycle to change it, with humans approving high-impact steps.
 
-1. A URL shortener built as Java microservices on AWS.
-2. An orchestrator that drives agents through the software lifecycle to build and change that service, with humans approving high-impact steps.
+Design rule: every component must be needed by the assignment or clearly justified.
 
 ## 2. Components
 
-| Module | Responsibility |
-|---|---|
-| `contracts` | Shared DTOs, event schema, OpenAPI definitions |
-| `link-service` | Create, read, disable links (write path) |
-| `redirect-service` | Resolve short code and redirect (read-heavy path) |
-| `analytics-service` | Consume click events, serve statistics |
-| `orchestrator` | Workflow engine, agents, gates, policies, audit log (CLI) |
-| `infra` | AWS CDK in Java |
+| Part | Technology | Runs |
+|---|---|---|
+| `shortener` | Java 21, Spring Boot | local, or AWS Lambda |
+| `orchestrator` | Java 21, Spring Boot | local only |
+| `ui` | Angular | served locally; link pages also bundled with `shortener` |
+| Data | DynamoDB (DynamoDB Local on a laptop) | |
 
 ```
-client ──> ALB ─┬─> link-service ──────> DynamoDB: links
-                ├─> redirect-service ──> DynamoDB: links (read only)
-                │         └── click event ──> SQS ──> DLQ
-                └─> analytics-service <──────┘
-                          └──> DynamoDB: click_stats, processed_events
+Browser (Angular)
+  ├── Links page ─────> shortener ─────> DynamoDB
+  └── Workflow page ──> orchestrator ──> event log and artifacts (local files)
+                              └──> agents (scripted, or Claude on Amazon Bedrock)
 ```
 
-## 3. Service design
+The orchestrator stays local because it compiles and tests code, waits for human approval, and needs a disposable work copy.
 
-Stack: Java 21, Spring Boot, Maven multi-module, AWS SDK for Java v2.
+## 3. Shortener
 
-| API | Service |
+| API | Purpose |
 |---|---|
-| `POST /api/v1/links` | link |
-| `GET /api/v1/links/{code}` | link |
-| `DELETE /api/v1/links/{code}` | link |
-| `GET /{code}` | redirect |
-| `GET /api/v1/links/{code}/stats` | analytics |
+| `POST /api/urls` | Create a short link |
+| `GET /{code}` | 302 redirect and count the click |
+| `GET /api/urls/{code}/analytics` | Total and daily clicks |
+| `DELETE /api/urls/{code}` | Disable a link |
 
-| Table | Key | Notes |
+| Table | Key | Content |
 |---|---|---|
-| `links` | `code` | target URL, created time, status |
-| `click_stats` | `code` + `day` | atomic counters |
-| `processed_events` | `eventId` | duplicate protection, expires by TTL |
+| `links` | `code` | target URL, status, created time |
+| `clicks` | `code` + `day` | counter |
 
-### Key decisions
-
-| Decision | Reason | Cost |
-|---|---|---|
-| Random 7-character base62 code, conditional write, bounded retry on collision | Hard to guess, no central counter | Rare extra write |
-| 302 redirect | Every click reaches us and is counted | More traffic than 301 |
-| Click events sent asynchronously through SQS | Redirect stays fast if analytics is down | Stats lag; events can be lost on crash |
-| Idempotent consumer | SQS can deliver twice | Extra table |
-| In-process cache, short TTL | Fewer reads, no cache cluster | A disabled link may resolve until TTL ends |
-| `redirect-service` reads the `links` table directly | Avoids a network hop on the hot path | Shared schema couples two services |
-
-### Security and reliability
-
+- Random 7-character base62 code, saved only if unused, bounded retry.
+- Clicks counted with an atomic increment during the redirect. If counting fails, the redirect still succeeds and the failure is logged.
 - Accept only `http` and `https`; reject private, loopback and self-referencing hosts.
-- API key on management endpoints; rate limit on create.
-- No raw client IP stored.
-- One IAM role per service, least privilege.
-- Timeouts, bounded retries, dead-letter queue, health and readiness checks.
+- API key on create and delete. No client IP stored.
 
-## 4. AWS and local execution
+## 4. AWS
 
-| Concern | AWS | Local |
+One Lambda function with a function URL, two DynamoDB tables, CloudWatch logs. Defined with AWS CDK in Java. SnapStart reduces Java cold starts.
+
+No servers, load balancer or cluster to run. Cost at demo volume should be very small; check current pricing before deploying. Deployment is optional and needs human approval.
+
+## 5. What was left out
+
+| Left out | Reason | Add when |
 |---|---|---|
-| Compute | ECS Fargate behind ALB | JVM processes or Docker Compose |
-| Data | DynamoDB | DynamoDB Local |
-| Queue | SQS with DLQ | ElasticMQ |
-| Logs, metrics | CloudWatch | console, `/actuator` |
-| Secrets | Secrets Manager | environment variables |
+| Fargate, load balancer | Lambda runs one small app with less setup | steady high traffic |
+| Three microservices | Nothing needs to scale or deploy separately yet | teams or load diverge |
+| SQS | A counter increment is cheap enough to do inline | redirect latency or lost counts matter |
+| Cache (Redis) | DynamoDB key lookup is fast enough | measured hot keys |
 
-Everything runs locally with no AWS account. Deployment is optional, costs money while running (ALB and Fargate bill hourly), requires human approval, and has a matching destroy step.
+Trade-off: counting inline adds a database write to every redirect.
 
-Lambda was considered: cheaper when idle, but cold starts hurt redirect latency with Spring Boot.
-
-## 5. Orchestrator
-
-### Dependency graph
+## 6. Orchestrator
 
 ```
-                    ┌─> implement ──┐
-requirements ─> [A] ─> design ─> [A] ├─> tests ───────┼─> verify ─> release-readiness ─> [A]
-                    └─> docs ───────┘
-[A] = human approval
+requirement analysis ──unclear──> ask human ──> analyze again
+        │ clear
+   [approval] ─> design ─> [approval]
+                    ├─> implement ─┐
+                    ├─> tests ─────┼─> verify ─> release check ─> [approval]
+                    └─> docs ──────┘
 ```
-
-Tests are written from the design, in parallel with implementation. `verify` waits for all three branches (join).
-
-Each node declares: dependencies, agent, entry gate, exit gate, maximum retries, fallback, rollback action, risk level. The graph is a YAML file.
-
-### Node states
-
-`PENDING → READY → RUNNING → SUCCEEDED`, plus `AWAITING_APPROVAL`, `FAILED`, `ROLLED_BACK`, `STALE`, `SKIPPED`.
-
-### Behaviour
 
 | Requirement | Design |
 |---|---|
-| Context and lineage | Append-only JSONL event log; artifacts stored by content hash; each decision records inputs, agent, rationale |
-| Resume | State rebuilt from the event log |
-| Gates | Real checks: schema validation, compile, tests, coverage, secret scan, API compatibility |
-| Retry and fallback | Bounded retries with the failure fed back; then fallback; then escalate to a human |
-| Rollback | Agents work in an isolated git worktree; discard or revert on failure |
-| Safe stop | Stop command; limits on agent calls, tokens and wall time |
-| Re-planning | A changed upstream hash marks descendants `STALE` and voids their approvals |
-| Policy guardrails | Writable path allow-list, secret scan, dependency allow-list, approval for schema, API, IAM and deploy changes |
-| Metrics | Success rate, retries, rollbacks, MTTR (failure to next success of that node), end-to-end latency with and without approval wait |
+| Dependency graph and gates | YAML graph; each node has dependencies, entry gate, exit gate |
+| Parallel and join | Implement, tests, docs run together; verify waits for all |
+| Context and lineage | Append-only event log; artifacts stored by content hash |
+| Approvals | Reviewer name and comment recorded; rejection stops the run |
+| Retry and fallback | Up to 3 retries with the failure fed back, then fallback, then ask a human |
+| Rollback | Work happens in a separate git worktree, discarded on failure |
+| Safe stop | Stop button; limits on agent calls and time |
+| Re-planning | Changed input marks downstream steps stale and voids their approvals |
+| Guardrails | Writable path allow-list, secret scan, allow-listed build commands only |
+| Real validation | Generated code is applied to the work copy, compiled and tested |
+| Metrics | Success rate, retries, rollbacks, recovery time, end-to-end latency |
 
-### Agents
+Node states: `PENDING`, `RUNNING`, `AWAITING_APPROVAL`, `SUCCEEDED`, `FAILED`, `ROLLED_BACK`, `STALE`.
 
-One `Agent` interface, two implementations:
+Agents sit behind one interface. Scripted mode (default) replays recorded output and shows orchestration, not live generation. LLM mode uses Claude on Amazon Bedrock and costs money. Both pass the same gates.
 
-- **Scripted (default):** replays recorded outputs. Free and repeatable. Shows orchestration behaviour, not live generation.
-- **LLM (optional):** Claude on Amazon Bedrock through the Anthropic Java SDK. Costs money. Output passes the same gates.
+The engine is custom and small so that gates and re-planning are visible. AWS Step Functions would be the production candidate.
 
-Failure injection flags force retries, rollback and safe stop during a demo.
+## 7. Limitations
 
-### Why a custom engine
-
-AWS Step Functions and Temporal are stronger in production. A small custom engine makes gates, re-planning and lineage visible to a reviewer and runs on a laptop. Trade-off: no distributed execution or high availability.
-
-## 6. Limitations
-
-- Single-machine orchestrator.
-- Single AWS region.
-- Simple API key instead of user accounts.
-- Analytics are eventually consistent.
+- Orchestrator runs on one machine.
+- Reviewer names are not authenticated.
+- API key instead of user accounts.
+- The event log is append-only by convention, not tamper-proof.
