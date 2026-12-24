@@ -60,7 +60,8 @@ The dashboard asks for the token in `runs/reviewer-token`. Logs are in `runs/`; 
 - That run needed one human fix. Its first build passed 75 of 78 tests; the other 3 failed because the sandbox stopped Mockito from starting. The sandbox runner was fixed and the run retried. The generated code was not edited.
 - Local model: every completed `qwen2.5-coder:7b` run was rolled back at the build gate.
 - Bedrock is blocked on the author's account, so `live` mode is unproven.
-- The brownfield and ambiguous scenarios have not been run.
+- Brownfield: done. Run `cdf80cf6` added optional link expiry to the existing code. The first build passed all 116 tests, 78 of them existing and unchanged. Checked by hand against AWS DynamoDB, including a link created before the change.
+- The ambiguous scenario has not been run.
 
 ## Test
 
@@ -76,4 +77,6 @@ mvn -f orchestrator/pom.xml test   # graph, approvals, retry, rollback, re-plan,
 - The reviewer token identifies no individual; the reviewer name is self-declared.
 - The audit trail is hash-chained but not tamper-proof.
 - The generated shortener limits creates per IP address and per instance; behind a load balancer all users would share one limit.
+- The shortener has no request body size limit. A very large `expiresInDays` value is read into memory before it is rejected; fix this before exposing the app.
+- Docs and review run in parallel, so the reviewer does not see the new README.
 - Replay needs a recording from an earlier live run.

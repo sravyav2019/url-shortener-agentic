@@ -1,6 +1,6 @@
 # Architecture
 
-Status: orchestrator and dashboard built. The agents built the shortener in `target/` in run `111f66dd` using Claude Opus 5.6. Runs with the local 7b model rolled back at the build gate. Brownfield and ambiguous scenarios are still to be run.
+Status: orchestrator and dashboard built. The agents built the shortener in `target/` in run `111f66dd` using Claude Opus 5.6. Runs with the local 7b model rolled back at the build gate. Run `cdf80cf6` added link expiry to it (brownfield). The ambiguous scenario is still to be run.
 
 ## 1. Goal
 
@@ -31,7 +31,7 @@ AWS services used: Bedrock and DynamoDB. Sandboxed tests of generated code use D
 | API | Purpose |
 |---|---|
 | `POST /api/links` | Create a short link (201) |
-| `GET /r/{code}` | 302 redirect with `no-store`; 404 missing; 410 expired (added by the brownfield run) |
+| `GET /r/{code}` | 302 redirect with `no-store`; 404 missing; 410 expired (added by brownfield run `cdf80cf6`) |
 | `GET /api/links/{code}/analytics` | Click count |
 | `GET /actuator/health` | Health |
 
