@@ -1,6 +1,6 @@
 # Requirement coverage
 
-Engine behaviour is covered by `orchestrator` tests. The greenfield scenario is complete (run `111f66dd`, 78 of 78 generated tests pass). The brownfield scenario is complete (run `cdf80cf6`, 116 of 116 tests pass). The ambiguous scenario has not been run, and `docs/SUMMARY.md` is not written.
+Engine behaviour is covered by `orchestrator` tests. The greenfield scenario is complete (run `111f66dd`, 78 of 78 generated tests pass). The brownfield scenario is complete (run `cdf80cf6`, 116 of 116 tests pass; run `79a2d99b`, 181 of 181). The ambiguous scenario has not been run, and `docs/SUMMARY.md` is not written.
 
 | Requirement | Where in the design | Built in |
 |---|---|---|
