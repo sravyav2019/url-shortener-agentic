@@ -1,81 +1,218 @@
 # URL shortener with an agentic delivery orchestrator
 
-A requirement goes in; AI agents design, code, test and document it; automated gates check the work; a person approves before anything is applied.
+A requirement goes in. AI agents analyse it, design, code, test, review and document the change. Plain Java code decides the order, runs the checks and stops bad work. A person approves the plan and the release before anything is applied.
 
-Apps run on your machine and keep data in AWS DynamoDB (`us-west-2`, profile `dev`). Tests of generated code use a throw-away DynamoDB Local. Agents use Claude on Amazon Bedrock (`live`), Claude through your own Claude Code login (`claude`), or an open model on your machine (`local`). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The product it built, and then changed three times, is a working URL shortener.
 
-## Prerequisites
+| | |
+|---|---|
+| **Orchestrator** | Java 21, Spring Boot, AWS DynamoDB |
+| **URL shortener** | Java 21, Spring Boot, AWS DynamoDB; written by the agents |
+| **Dashboard** | Angular |
+| **Models** | Claude Opus 5.6 or a local open model |
 
-- macOS (the build sandbox uses `sandbox-exec`)
-- JDK 21 and Maven: `brew install openjdk@21 maven`
-- Node.js and npm
-- [DynamoDB Local](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.DownloadingAndRunning.html) unpacked in `~/.local/dynamodb-local` (tests of generated code only)
-- AWS CLI, and a profile named `dev` with DynamoDB access in `us-west-2`. Change the name in `orchestrator/src/main/resources/application.properties`. Prefer a least-privilege user; DynamoDB requests are billed
-- A model, one of:
-  - local: `brew install ollama && ollama pull qwen2.5-coder:7b` (free; often writes code that fails the build)
-  - your own Claude login: install Claude Code and sign in with `claude`. Personal use on your own machine only; for anything shared or deployed use Bedrock or an API key
-  - Amazon Bedrock: a profile `bedrock-dev` (not root) allowed to invoke the model, with model access enabled on the account
+**Contents:** [Architecture](#architecture) · [Results](#results) · [Quick look](#quick-look-the-shortener-only) · [Full setup](#full-setup) · [Run](#run-the-orchestrator) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Limits](#known-limits)
 
-## Run
+More detail: [architecture](docs/ARCHITECTURE.md) · [engineering summary](docs/SUMMARY.md) · [requirement coverage](docs/REQUIREMENTS_TRACE.md) · [shortener API](target/README.md)
 
-1. Start the orchestrator (also DynamoDB Local on :8000 and Ollama). The first build needs internet; it creates the AWS tables `orchestrator_runs` and `orchestrator_events`.
+## Architecture
+
+```mermaid
+flowchart LR
+    person(["Person"])
+    subgraph mac["Your Mac"]
+        web["Dashboard<br/>Angular :4200"]
+        orc["Orchestrator<br/>Spring Boot :8080"]
+        sandbox["Sandbox<br/>throw-away copy of target/"]
+        ddblocal[("DynamoDB Local<br/>:8000, tests only")]
+        target["URL shortener<br/>target/ :8081"]
+        ollama["Ollama :11434<br/>optional"]
+    end
+    claude["Claude<br/>Claude Code login or Bedrock"]
+    subgraph aws["AWS us-west-2"]
+        runs[("orchestrator_runs<br/>orchestrator_events")]
+        links[("shortener-links")]
+    end
+    person -->|"requirement, answers, approvals"| web
+    web --> orc
+    orc -->|"prompts"| claude
+    orc -.->|"local mode"| ollama
+    orc -->|"state and audit events"| runs
+    orc -->|"compile and test"| sandbox
+    sandbox --> ddblocal
+    orc ==>|"only after release approval"| target
+    target --> links
+```
+
+How one requirement moves through the system:
+
+```mermaid
+flowchart TD
+    req["requirements"] -->|"unclear"| ask{{"Person answers"}}
+    ask -->|"new revision"| req
+    req --> arch["architecture"]
+    req --> impact["impact"]
+    arch --> plan["plan"]
+    impact --> plan
+    plan --> a1{{"Approval 1: plan"}}
+    a1 --> code["code"]
+    a1 --> tests["tests"]
+    code --> build["build and test<br/>in the sandbox"]
+    tests --> build
+    build -->|"failed, up to 3 repairs"| code
+    build -->|"still failing"| rb["rolled back"]
+    build --> docs["docs"]
+    build --> review["review"]
+    docs --> a2{{"Approval 2: release"}}
+    review --> a2
+    a2 --> done["files written to target/"]
+```
+
+Boxes side by side run in parallel. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the component, sequence, state, security, data and production diagrams.
+
+## Results
+
+| Scenario | Requirement | Run | Tests passed |
+|---|---|---|---|
+| Greenfield | Build the shortener from an empty skeleton | `111f66dd` | 78 |
+| Brownfield | Add optional link expiry | `cdf80cf6` | 116 |
+| Brownfield | Change the expiry of an existing link | `79a2d99b` | 181 |
+| Ambiguous | "Let users delete their links." The agents first asked who may delete a link | `4d6320d4` | 215 |
+
+Each release was also checked by hand against AWS DynamoDB. The greenfield run needed one human fix, to the sandbox and not to the generated code.
+
+Overall 4 of 10 runs succeeded: 4 of 4 with Claude, 0 of 6 with the local 7b model, whose code never passed the build. No failed run changed `target/`. See the [engineering summary](docs/SUMMARY.md) for what went wrong and why.
+
+## Quick look: the shortener only
+
+Needs JDK 21, Maven and Docker. No AWS account and no AI model.
+
+```sh
+docker run --rm -d -p 8000:8000 --name ddb amazon/dynamodb-local
+mvn -f target/pom.xml -DskipTests package
+java -jar target/target/shortener-0.1.0.jar
+```
+
+In another terminal:
+
+```sh
+curl -X POST localhost:8081/api/links -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/some/page","expiresInDays":7}'
+# {"code":"Qw7Lm2p","shortUrl":"http://localhost:8081/r/Qw7Lm2p","expiresAt":"..."}
+
+curl -i localhost:8081/r/Qw7Lm2p                      # 302 redirect; use the code you got
+curl localhost:8081/api/links/Qw7Lm2p/analytics       # {"code":"Qw7Lm2p","clicks":1,...}
+curl -X PATCH localhost:8081/api/links/Qw7Lm2p -H 'Content-Type: application/json' -d '{"expiresInDays":30}'
+curl -i -X DELETE localhost:8081/api/links/Qw7Lm2p    # 204
+```
+
+Stop the application with Ctrl-C and the database with `docker stop ddb`. If you go on to the full setup, stop the container first: both use port 8000.
+
+## Full setup
+
+The orchestrator needs **macOS**, because generated code is tested inside `sandbox-exec`.
+
+1. **Tools.** Install Homebrew's JDK 21 and Maven, Node.js, Python 3 and the AWS CLI.
+   ```sh
+   brew install openjdk@21 maven node awscli
+   export JAVA_HOME="$(brew --prefix openjdk@21)" PATH="$(brew --prefix openjdk@21)/bin:$PATH"
+   ```
+2. **DynamoDB Local.** [Download it](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamoDBLocal.DownloadingAndRunning.html) and unpack it so that `~/.local/dynamodb-local/DynamoDBLocal.jar` exists. For another folder, set `DYNAMODB_LOCAL`. It is used only to test generated code.
+3. **AWS.** Create a profile named `dev` with access to DynamoDB in `us-west-2`. The applications create their own tables, and requests are billed to your account.
+   ```sh
+   aws configure --profile dev
+   ```
+   Prefer a user limited to these actions on tables `orchestrator_*` and `shortener-links`: `dynamodb:CreateTable`, `DescribeTable`, `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`. To use another profile name, change `app.dynamodb.profile` in `orchestrator/src/main/resources/application.properties`.
+4. **A model.** Choose one:
+
+   | Mode | Setup | Notes |
+   |---|---|---|
+   | `claude` | Install Claude Code and sign in with `claude` | Used for all successful runs. Personal use on your own machine only |
+   | `live` | Profile `bedrock-dev`, not root, with access to the model on Amazon Bedrock | For shared or deployed use. Not proven yet: Bedrock is blocked on the author's account |
+   | `local` | `brew install ollama`, then `ollama pull qwen2.5-coder:7b` with Ollama running | Free and offline, but its code has never passed the build |
+
+## Run the orchestrator
+
+1. **Start the backend.** This starts DynamoDB Local, Ollama if installed, and the orchestrator. The first start needs internet and runs the shortener's tests once.
    ```sh
    scripts/start.sh
    ```
-2. Start the dashboard on http://localhost:4200.
+2. **Start the dashboard** in another terminal, then open http://localhost:4200.
    ```sh
-   (cd web && npm install && npm start)
+   cd web && npm install && npm start
    ```
-3. Start a run. Use `--claude` for your Claude login or `--local` for Ollama; leave both out for Bedrock.
+3. **Copy the reviewer token** and paste it into the **Token** box. It is created on first start and stays on your machine. Anyone who has it can approve changes, so do not share it.
    ```sh
-   scripts/orc.py start greenfield "Build the URL shortener from the empty skeleton. POST /api/links ..." --claude
-   scripts/orc.py status RUN_ID
+   pbcopy < runs/reviewer-token
    ```
-4. If it stops at `WAITING_INPUT`, read the questions and answer.
-   ```sh
-   scripts/orc.py show RUN_ID requirements
-   scripts/orc.py answer RUN_ID "your answers"
+4. **Start a run.** Fill in your name, a scenario name such as `body-limit`, the mode, and a requirement, then click **Start**. For example:
    ```
-5. At `WAITING_APPROVAL`, open the run in the dashboard. It shows what you are approving; enter the token, your name and a reason, then approve or reject. There are two approvals: plan and release.
-6. Only after release approval are the files written to `target/`. Then run the shortener on :8081.
+   Reject request bodies larger than 10 KB with status 413 and a JSON error. All existing behaviour and tests must stay the same.
+   ```
+5. **Answer questions** if the run stops at `WAITING_INPUT`: type the answers and click **Send answers**. The run starts again as a new revision.
+6. **Approve the plan.** Read the requirements, impact and plan shown in the approval box, give a reason, then approve or reject.
+7. **Approve the release.** Check the build result and review findings. Only now are the files written to `target/`.
+8. **Run the shortener** on http://localhost:8081. This keeps it on your machine, because it has no login.
    ```sh
    mvn -f target/pom.xml -DskipTests package
    SERVER_ADDRESS=127.0.0.1 AWS_PROFILE=dev java -jar target/target/shortener-0.1.0.jar --app.dynamodb.endpoint=
    ```
-   It creates the AWS table `shortener-links`. It has no login, so the address setting keeps it on this machine. See [target/README.md](target/README.md) for the API and example calls.
-7. Stop. The shortener and dashboard stop with Ctrl-C.
+9. **Stop.** Press Ctrl-C for the dashboard and shortener, then:
    ```sh
    scripts/stop.sh
    ```
 
-The dashboard asks for the token in `runs/reviewer-token`. Logs are in `runs/`; `runs/model-code.log` shows the local model's reply as it is written.
-
-## Status
-
-- Greenfield: done. Run `111f66dd` (mode `claude`, Claude Opus 5.6) built the shortener now in `target/`. All 78 of its tests pass in the sandbox, the review found no blockers, and create, redirect, analytics, URL checks and the rate limit were checked by hand against AWS DynamoDB.
-- That run needed one human fix. Its first build passed 75 of 78 tests; the other 3 failed because the sandbox stopped Mockito from starting. The sandbox runner was fixed and the run retried. The generated code was not edited.
-- Local model: every completed `qwen2.5-coder:7b` run was rolled back at the build gate.
-- Bedrock is blocked on the author's account, so `live` mode is unproven.
-- Brownfield: done. Run `cdf80cf6` added optional link expiry to the existing code. The first build passed all 116 tests, 78 of them existing and unchanged. Checked by hand against AWS DynamoDB, including a link created before the change.
-- Second brownfield run: `79a2d99b` added `PATCH /api/links/{code}` to change an expiry. Started and approved in the dashboard. The first build passed all 181 tests, 116 of them existing and unchanged, and it was checked by hand against AWS DynamoDB.
-- Ambiguous: done. Run `4d6320d4` was asked only to "Let users delete their links." It stopped to ask who may delete a link, then built `DELETE /api/links/{code}` from the answer. The first build passed all 215 tests, and it was checked by hand against AWS DynamoDB.
-
-Results, limitations and trade-offs are in [docs/SUMMARY.md](docs/SUMMARY.md).
-
-## Test
+The command line can do everything except approve:
 
 ```sh
-mvn -f orchestrator/pom.xml test   # graph, approvals, retry, rollback, re-plan, sandbox
+scripts/orc.py start body-limit "Reject request bodies larger than 10 KB ..." --claude
+scripts/orc.py status RUN_ID
+scripts/orc.py show RUN_ID plan      # output of any step
+scripts/orc.py events RUN_ID         # audit trail
+scripts/orc.py metrics
 ```
+
+## Tests
+
+DynamoDB Local must be running on port 8000; `scripts/start.sh` starts it.
+
+```sh
+mvn -f orchestrator/pom.xml test   # 18 tests: graph, approvals, retry, repair, rollback, re-planning, sandbox
+mvn -f target/pom.xml test         # 215 generated tests: API, expiry, deletion, races, failures, rate limit
+```
+
+The dashboard has no automated tests in the repository. `cd web && npm run build` checks that it compiles.
+
+## Repository
+
+| Folder | Contents |
+|---|---|
+| `orchestrator/` | Workflow engine, agents, gates, approvals, sandbox, API |
+| `target/` | The URL shortener written by the agents |
+| `web/` | Angular dashboard |
+| `scripts/` | Start, stop and command line client |
+| `docs/` | Architecture, summary, requirement coverage, original task plan |
+| `runs/` | Created at run time and not in git: logs, artifacts, reviewer token |
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `DynamoDB Local did not start` | Check `~/.local/dynamodb-local`, and that nothing else uses port 8000 |
+| `orchestrator did not start` | Read `runs/orchestrator.log`. Usually the `dev` profile is missing, expired or lacks access |
+| `Missing or wrong reviewer token` | Copy the token again |
+| A step shows `FAILED` | Read its message in the audit trail, fix the cause, then click **Retry** |
+| Changed Java code has no effect | `scripts/stop.sh`, then `scripts/start.sh`. A running orchestrator is not replaced |
+
+Logs are in `runs/`.
 
 ## Known limits
 
-- One machine, one orchestrator process.
-- The sandbox limits generated code; it is not a hardened sandbox.
-- DynamoDB Local listens on all network interfaces; run on a trusted network.
-- The reviewer token identifies no individual; the reviewer name is self-declared.
+- One machine and one orchestrator process. Runs only on macOS.
+- The sandbox limits what generated code can do; it is not a hardened sandbox.
+- DynamoDB Local listens on all network interfaces, so use a trusted network.
+- The reviewer token is shared and the name is typed in, so an approval does not prove who made it.
 - The audit trail is hash-chained but not tamper-proof.
-- The generated shortener limits creates per IP address and per instance; behind a load balancer all users would share one limit.
-- The shortener has no request body size limit. A very large body is read into memory before it is rejected. `PATCH` and `DELETE` have no rate limit, and anyone who knows a code can change that link's expiry or delete it. Fix these before exposing the app.
-- Docs and review run in parallel, so the reviewer does not see the new README.
-- Replay needs a recording from an earlier live run.
+- Docs and review run in parallel, so the reviewer wrongly reports that the README was not updated.
+- The shortener has no login: anyone who knows a code can change that link's expiry or delete it.
+- The shortener has no request body size limit, and only creating links is rate limited, per IP address and per instance. Fix these before exposing it.

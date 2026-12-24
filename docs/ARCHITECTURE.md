@@ -1,135 +1,401 @@
 # Architecture
 
-Status: orchestrator and dashboard built. The agents built the shortener in `target/` in run `111f66dd` using Claude Opus 5.6. Runs with the local 7b model rolled back at the build gate. Runs `cdf80cf6` and `79a2d99b` added link expiry and a way to change it (brownfield). Run `4d6320d4` added deletion after asking a question (ambiguous). See [SUMMARY.md](SUMMARY.md).
+The goal is to turn a requirement into a tested, approved, reviewable code change. The orchestrator is the main deliverable; the URL shortener is the product it builds and changes. Results of the real runs are in [SUMMARY.md](SUMMARY.md).
 
-## 1. Goal
+**Contents:** [1 System](#1-system) · [2 Orchestrator](#2-inside-the-orchestrator) · [3 Workflow](#3-workflow) · [4 One run](#4-one-run-step-by-step) · [5 States](#5-run-states) · [6 Build and repair](#6-build-and-repair) · [7 Agents](#7-agents) · [8 Security](#8-security) · [9 Data](#9-data) · [10 Shortener](#10-url-shortener) · [11 Decisions](#11-decisions-and-trade-offs) · [12 Limits](#12-limits) · [13 Production](#13-path-to-production)
 
-Turn a requirement into a tested, approved, reviewable code change. The orchestrator is the main deliverable; the URL shortener is the product it builds and changes.
+## 1. System
 
-## 2. Components
+```mermaid
+flowchart LR
+    person(["Person"])
+    subgraph mac["Developer's Mac"]
+        web["Dashboard<br/>Angular :4200"]
+        orc["Orchestrator<br/>Spring Boot :8080"]
+        files[("runs/<br/>artifacts and logs")]
+        sandbox["Sandbox<br/>copy of target/"]
+        ddblocal[("DynamoDB Local<br/>:8000")]
+        target["URL shortener<br/>target/ :8081"]
+        ollama["Ollama :11434"]
+    end
+    subgraph models["Claude"]
+        cli["Claude Code login"]
+        bedrock["Amazon Bedrock"]
+    end
+    subgraph aws["AWS DynamoDB, us-west-2"]
+        orctables[("orchestrator_runs<br/>orchestrator_events")]
+        links[("shortener-links")]
+    end
+    person --> web -->|"REST"| orc
+    orc -->|"claude mode"| cli
+    orc -->|"live mode"| bedrock
+    orc -->|"local mode"| ollama
+    orc --> files
+    orc --> orctables
+    orc -->|"mvn test"| sandbox --> ddblocal
+    orc ==>|"after release approval"| target --> links
+```
 
-| Folder | What it is |
+| Part | Role |
 |---|---|
-| `orchestrator/` | Spring Boot: dependency graph, agents, gates, policies, approvals, run API, isolated runner |
-| `target/` | Separate Spring Boot URL shortener. Started as an empty skeleton; agents built the features |
-| `web/` | Angular dashboard |
-| `scenarios/` | Scenario inputs, recorded model replies, fault fixtures |
-| `docs/` | Design, setup, summary |
+| `web/` | Shows runs, evidence and questions; sends decisions |
+| `orchestrator/` | Runs the workflow, calls models, applies checks, records everything |
+| `target/` | The URL shortener. It started as an empty skeleton |
+| AWS DynamoDB | Run state, audit events and short links |
+| DynamoDB Local | Used only by tests of generated code, which get no AWS keys |
 
+The orchestrator and the shortener are separate applications. The shortener does not need the orchestrator to run.
+
+## 2. Inside the orchestrator
+
+```mermaid
+flowchart TB
+    api["Api<br/>REST and reviewer token"]
+    engine["Engine<br/>scheduling, retries, approvals, audit"]
+    graphc["Graph<br/>dependencies, cycle check"]
+    agents["Agents<br/>prompts and reply checks"]
+    models["Models<br/>live, claude, local, replay"]
+    ws["Workspace<br/>SandboxWorkspace"]
+    store["Store<br/>DynamoStore"]
+    api --> engine
+    engine --> graphc
+    engine --> agents
+    engine --> models
+    engine --> ws
+    engine --> store
+    models --> ext1["Claude or Ollama"]
+    ws --> ext2["sandbox-exec and Maven"]
+    store --> ext3[("AWS DynamoDB")]
 ```
-Angular ──> orchestrator ──> Claude (Bedrock or Claude Code login), Ollama, or recorded replies
-                 │──> AWS DynamoDB: runs and audit events
-                 │──> artifact files (hashed)
-                 └──> macOS sandbox ──> throw-away copy of target/
-target (URL shortener) ──> AWS DynamoDB (tests: DynamoDB Local :8000)
+
+`Models`, `Workspace` and `Store` are interfaces, so a provider can be replaced without changing the engine. The engine tests use fakes for them.
+
+State changes happen under a lock for each run and are saved with an audit event. Slow work, meaning model calls and builds, happens outside the lock on two worker threads.
+
+## 3. Workflow
+
+```mermaid
+flowchart TD
+    req["requirements"] -->|"questions"| ask{{"Person answers"}}
+    ask -->|"revision + 1"| req
+    req --> arch["architecture"]
+    req --> impact["impact"]
+    arch --> plan["plan"]
+    impact --> plan
+    plan --> a1{{"Approval 1"}}
+    a1 -->|"approve"| code["code"]
+    a1 -->|"approve"| tests["tests"]
+    a1 -->|"reject"| stop1["CANCELLED"]
+    code --> build["build<br/>apply, compile, test"]
+    tests --> build
+    build --> docs["docs"]
+    build --> review["review"]
+    docs --> release["release<br/>no blocker findings"]
+    review --> release
+    release --> a2{{"Approval 2"}}
+    a2 -->|"reject"| stop2["CANCELLED"]
+    a2 -->|"approve"| done["Files written to target/<br/>SUCCEEDED"]
 ```
 
-AWS services used: Bedrock and DynamoDB. Sandboxed tests of generated code use DynamoDB Local, with no AWS keys.
+- The order comes only from the dependency graph in `Graph.java`. No model decides what happens next.
+- A step starts when everything it depends on has succeeded. At most two steps run at once.
+- Every step has an exit gate: its reply must have the expected fields and pass the file rules.
 
-## 3. Shortener
+## 4. One run, step by step
 
-| API | Purpose |
+```mermaid
+sequenceDiagram
+    actor P as Person
+    participant D as Dashboard
+    participant E as Orchestrator
+    participant M as Claude
+    participant S as Sandbox
+    participant DB as DynamoDB
+    P->>D: Requirement and token
+    D->>E: POST /api/runs
+    E->>DB: Save run and event
+    E->>M: requirements
+    alt Requirement is unclear
+        M-->>E: Questions
+        E-->>P: WAITING_INPUT
+        P->>E: Answers (revision 2)
+        E->>M: requirements, with the answers
+    end
+    M-->>E: Criteria and assumptions
+    par
+        E->>M: architecture
+    and
+        E->>M: impact
+    end
+    E->>M: plan
+    E-->>P: WAITING_APPROVAL with evidence and plan hash
+    P->>E: Approve plan
+    par
+        E->>M: code
+    and
+        E->>M: tests, without seeing the code
+    end
+    E->>S: Apply files, compile, run all tests
+    S-->>E: Result, log and diff
+    par
+        E->>M: docs
+    and
+        E->>M: review
+    end
+    E-->>P: WAITING_APPROVAL with build and review
+    P->>E: Approve release
+    E->>E: Check target/ is unchanged, write files
+    E->>DB: SUCCEEDED
+```
+
+Every step also saves the run and an audit event; the diagram shows only the first and last.
+
+## 5. Run states
+
+```mermaid
+stateDiagram-v2
+    [*] --> RUNNING
+    RUNNING --> WAITING_INPUT: agent has questions
+    WAITING_INPUT --> RUNNING: answers, new revision
+    RUNNING --> WAITING_APPROVAL: plan or release ready
+    WAITING_APPROVAL --> RUNNING: plan approved
+    WAITING_APPROVAL --> SUCCEEDED: release approved
+    WAITING_APPROVAL --> CANCELLED: rejected
+    RUNNING --> FAILED: step failed after retries
+    FAILED --> RUNNING: person clicks Retry
+    RUNNING --> ROLLED_BACK: build still failing after 3 repairs
+    RUNNING --> CANCELLED: person cancels
+    SUCCEEDED --> [*]
+    ROLLED_BACK --> [*]
+    CANCELLED --> [*]
+```
+
+A paused or failed run can also be cancelled, or given a changed requirement. A new requirement or answer starts a new revision: every step is redone, and approvals and late results from the old revision no longer count.
+
+After a restart, steps that were in progress are queued again.
+
+## 6. Build and repair
+
+```mermaid
+flowchart TD
+    start["Generated code and tests"] --> copy["Copy target/ to runs/ID/work<br/>and commit it as the base"]
+    copy --> apply["Apply generated files, record the diff"]
+    apply --> run["mvn test in the sandbox<br/>offline, 5 minute limit"]
+    run --> ok{"All tests pass?"}
+    ok -->|"yes"| next["docs and review"]
+    ok -->|"no"| left{"Fewer than 3 repairs?"}
+    left -->|"no"| rb["Delete the copy, keep log and artifacts<br/>ROLLED_BACK"]
+    left -->|"yes"| who{"Tests do not compile?"}
+    who -->|"yes"| t["Test writer gets the log"]
+    who -->|"no"| c["Developer gets the log"]
+    t --> apply2["Merge changed files with the earlier ones"]
+    c --> apply2
+    apply2 --> copy
+```
+
+| Problem | Response |
 |---|---|
-| `POST /api/links` | Create a short link (201) |
-| `GET /r/{code}` | 302 redirect with `no-store`; 404 missing; 410 expired (added by brownfield run `cdf80cf6`) |
-| `GET /api/links/{code}/analytics` | Click count |
-| `PATCH /api/links/{code}` | Set or replace the expiry (added by brownfield run `79a2d99b`) |
-| `DELETE /api/links/{code}` | Permanently delete a link (added by run `4d6320d4`) |
-| `GET /actuator/health` | Health |
+| Temporary model error, or a reply that fails its gate | Up to 3 attempts, with a growing wait |
+| Request rejected by the model provider | No retry |
+| Build or test failure | Up to 3 repairs, then roll back |
+| The agent says its files are not the cause | Recorded, and the build decides again |
+| Blocker finding in the review | The release step fails |
+| `target/` changed while the run was active | Release approval is refused |
 
-- Random base62 code, unique insert, bounded collision retries.
-- Atomic click increment. If counting fails, still redirect and record the failure.
-- Reliability: health check, request timeouts, input size limit, rate limit on create.
-- Accept only `http` and `https`. No full URLs or personal data in logs.
+`target/` is never touched before release approval, so a rollback only deletes the copy.
 
-## 4. Workflow graph
+## 7. Agents
 
-```
-requirements ──unclear──> ask human ──> new revision
-      │
-      ├─> architecture ──────┐
-      └─> codebase impact ───┴─> plan ─> [APPROVAL 1]
-                                           ├─> code ───┐
-                                           └─> tests ──┴─> apply, build, test
-                                                             ├─> documentation ──┐
-                                                             └─> review ─────────┴─> release readiness
-                                                                                        ─> [APPROVAL 2] ─> summary
-```
+| Agent | Produces | May write | Checked by |
+|---|---|---|---|
+| Requirements | Criteria, assumptions, questions | Nothing | No open questions |
+| Architecture | Design, API contract, schema | Nothing | Required fields, approval 1 |
+| Impact | Affected files, APIs, data flows, risks | Nothing | Files to modify exist, approval 1 |
+| Planner | Tasks, dependencies, risk, validation | Nothing | No cycles, approval 1 |
+| Developer | Code | `src/main/` | Build |
+| Test writer | Tests | `src/test/` | Build |
+| Reviewer | Findings and rollback steps | Nothing | Blockers stop the release, approval 2 |
+| Documenter | README | `README.md` | Approval 2 |
 
-- Nodes, typed edges and a revision number; acyclicity is checked.
-- Two workers. A join needs every predecessor to pass at the current revision.
-- Entry gate: requirement revision and base commit are valid. Exit gate: expected artifact exists and policy passes.
-- States: `PENDING`, `RUNNING`, `WAITING_INPUT`, `WAITING_APPROVAL`, `SUCCEEDED`, `FAILED`, `STALE`, `CANCELLED`, `ROLLED_BACK`.
-- State and audit event are saved in one transaction, so runs resume after restart.
+- Agents only return JSON. They have no tools and cannot run commands, and none can approve its own work.
+- The test writer sees the requirements, design and existing tests, but not the new code, so tests check the contract and not the implementation.
 
-## 5. Agents
-
-| Agent | Produces | Checked by |
-|---|---|---|
-| Requirements | criteria, assumptions, questions | no open questions |
-| Architecture and impact | design, affected files, APIs, data flows | files exist |
-| Planner | task graph with dependencies and risk | no cycles, approval 1 |
-| Coder | edits under `src/main` | build |
-| Test writer | edits under `src/test`, from the agreed API, not the coder's output | tests run |
-| Reviewer and documenter | findings, README and API docs | approval 2 |
-
-Agents return schema-checked JSON. They never run commands. Build and test are plain Java, so no model grades its own work.
-
-Model access: Anthropic Java SDK on Bedrock, default `global.anthropic.claude-opus-5-6`, using the `bedrock-dev` profile. `claude` mode runs the `claude` command with the user's own login, no tools and no API keys in its environment; it is for personal use on one machine. Local mode uses the open-weight `qwen2.5-coder:7b` through Ollama, with no cloud call; there the developer agent writes one file per call. Replay mode reruns recorded replies and is labelled as such.
-
-## 6. Control and recovery
-
-| Need | Design |
+| Mode | Model access |
 |---|---|
-| Approval | Reviewer token checked on the server; records reviewer, decision, reason, revision and plan hash; old approvals rejected; agents cannot approve |
-| Retry | Transient model errors: 3 attempts with backoff; rejected requests are not retried. Failed build: up to 3 repair attempts; files not sent again are kept, and an agent may answer that its files are not the cause; in local mode only the files the build log names are rewritten |
-| Fallback | Pause for manual input, or replay mode chosen explicitly |
-| Rollback | Reset the disposable worktree to its approved base and keep the evidence |
-| Safe stop | Cancel stops scheduling and kills build processes |
-| Re-planning | New requirement revision marks later nodes and approvals stale; late results from old revisions are ignored |
-| Lineage and audit | Every artifact hashed with producer, inputs, revision and commit; every transition logged with actor and reason |
+| `claude` | The `claude` command with the user's own login. No tools, and API keys are removed from its environment. Personal use on one machine only |
+| `live` | Anthropic Java SDK on Amazon Bedrock. Built but not proven, because access is blocked on the author's account |
+| `local` | `qwen2.5-coder:7b` through Ollama. The developer agent writes one file per call |
+| `replay` | Repeats replies recorded by an earlier run on the same machine |
 
-## 7. Guardrails
+## 8. Security
+
+```mermaid
+flowchart LR
+    subgraph trusted["Trusted"]
+        person(["Person with the token"])
+        orc["Orchestrator<br/>holds AWS profile and token"]
+        target["target/"]
+    end
+    subgraph untrusted["Not trusted"]
+        model["Model replies"]
+        subgraph sb["Sandbox: no internet, keys or home directory"]
+            gen["Generated code and tests"]
+        end
+    end
+    person -->|"X-Reviewer-Token"| orc
+    model -->|"JSON"| gate{"Reply checks<br/>paths, size, content"}
+    gate --> orc
+    orc --> gen
+    gen -->|"test result"| orc
+    orc ==>|"approval 2"| target
+```
 
 | Area | Rule |
 |---|---|
-| Running generated code | `sandbox-exec`: localhost only, no orchestrator ports, no home directory or AWS credentials, empty environment, 5 minute limit, offline Maven. Mockito is loaded as a Java agent because the sandbox blocks self-attach |
-| Files | Only `src/main` and `src/test` inside the worktree; size and type limits |
-| Change control | No build file, dependency, IAM or deployment changes by agents |
-| Security and compliance | Secret and unsafe-change scan; report if no dependency scan is available; no personal data sent or logged |
-| AWS account | `bedrock-dev` can only call the models; deactivate root keys before live runs |
+| Changing calls | Need the reviewer token, which is generated on first start, git-ignored and never given to an agent |
+| Approvals | Tied to the revision and to a hash of the design, impact and plan. A stale approval is refused |
+| File paths | Only the folder each agent may write to. No `..`, links, or build files |
+| File content | At most 30 files of 60,000 characters each. Refused if it contains an AWS key, a private key or code that starts processes |
+| Sandbox network | Localhost only, and not the orchestrator or Ollama ports |
+| Sandbox files | No access to the home directory except the copy and read access to the Maven cache |
+| Sandbox environment | Emptied, so no AWS variables or tokens |
+| Network exposure | The orchestrator listens on `127.0.0.1` only |
 
-The skeleton `pom.xml` must list every dependency, because agents cannot edit it.
+This limits damage from wrong or hostile generated code, but `sandbox-exec` is not a hardened sandbox. The content check looks for a few patterns and is not a full secret or dependency scan.
 
-## 8. Metrics
+## 9. Data
 
-Success rate, retries per node, rollbacks per run, mean time from failure to recovery (with unresolved count), latency with and without approval wait. Show sample sizes; separate live from replay.
+```mermaid
+erDiagram
+    ORCHESTRATOR_RUNS ||--|{ ORCHESTRATOR_EVENTS : "has"
+    ORCHESTRATOR_RUNS {
+        string id PK "8 characters"
+        string body "JSON: status, revision, steps, approvals"
+    }
+    ORCHESTRATOR_EVENTS {
+        string runId PK "partition key"
+        number seq PK "sort key: 1, 2, 3"
+        string body "JSON: actor, step, reason, hashes"
+    }
+    SHORTENER_LINKS {
+        string code PK "7 base62 characters"
+        string url "destination"
+        number clicks "starts at 0"
+        number expiresAt "epoch seconds, optional"
+    }
+```
 
-## 9. Risks and limitations
+- A run and its new event are written in one DynamoDB transaction, so state and history cannot disagree.
+- An event can only be added, never replaced, by the application. Each one holds the hash of the one before:
 
-| Risk | Guardrail |
-|---|---|
-| Plausible but wrong code | build, tests, human approval |
-| Weak tests | tests written from criteria, reviewed |
-| Architecture and impact run in parallel and may name different classes | plan approval; the developer sees both. Running impact after architecture would remove the mismatch |
-| Instructions hidden in input | fixed commands, path limits |
-| Runaway cost | attempt and time limits |
+```mermaid
+flowchart LR
+    e1["event 1<br/>CREATED"] -->|"hash"| e2["event 2<br/>RUNNING"] -->|"hash"| e3["event 3<br/>SUCCEEDED"]
+    e3 -.->|"artifact hash"| a[("runs/ID/artifacts/<br/>HASH.json")]
+```
 
-Limitations: one machine and one process; local files for artifacts; apps run with the account root profile; demo reviewer token; audit log is not tamper-proof; the sandbox is not hardened; DynamoDB Local listens on all interfaces; no production deployment.
+- Step outputs are local files named by their SHA-256 hash, which the events refer to.
 
-## 10. Path to production (suggested, not built)
+Metrics at `GET /api/metrics` are calculated from these records: success rate, retries, rollback rate, recovery time, and duration with and without waiting for people.
 
-| Prototype | Production suggestion | Why |
+### Orchestrator API
+
+| Endpoint | Purpose | Token |
 |---|---|---|
-| DynamoDB with root profile | DynamoDB with a least-privilege role | limit damage from bugs |
-| DynamoDB workflow state, one writer | DynamoDB with version checks | several orchestrator instances |
-| Local artifact files | S3 with versioning and retention | durable, protected evidence |
-| Count during redirect | SQS and a consumer with duplicate protection | redirect unaffected by analytics |
-| Run on a laptop | Lambda or ECS Fargate, defined with CDK | availability |
-| In-process rate limit | API Gateway or WAF | limit shared by all instances |
-| Local logs and metrics | CloudWatch with alarms | monitoring |
-| Reviewer token | Cognito or company single sign-on with roles | real identity |
-| Container runner | isolated build service, one-time environments | stronger sandbox |
-| Custom engine | consider Step Functions or Temporal | durable execution |
+| `POST /api/runs` | Start a run | Yes |
+| `GET /api/runs/{id}` | Status and steps | No |
+| `GET /api/runs/{id}/events` | Audit trail | No |
+| `GET /api/runs/{id}/artifacts/{step}` | Output of a step | No |
+| `POST /api/runs/{id}/approve` | Approve or reject the plan or release | Yes |
+| `POST /api/runs/{id}/clarify` | Answer questions | Yes |
+| `POST /api/runs/{id}/replan` | Change the requirement | Yes |
+| `POST /api/runs/{id}/retry` | Try a failed step again | Yes |
+| `POST /api/runs/{id}/cancel` | Stop safely | Yes |
+| `GET /api/metrics` | Metrics | No |
 
-Code reaches storage and the model through interfaces, so these can be swapped without changing business logic.
+## 10. URL shortener
+
+| Endpoint | Purpose | Added by run |
+|---|---|---|
+| `POST /api/links` | Create a link | `111f66dd`; expiry in `cdf80cf6` |
+| `GET /r/{code}` | 302 redirect; 404 unknown; 410 expired | `111f66dd`; 410 in `cdf80cf6` |
+| `GET /api/links/{code}/analytics` | Click count and expiry | `111f66dd` |
+| `PATCH /api/links/{code}` | Set or replace the expiry | `79a2d99b` |
+| `DELETE /api/links/{code}` | Delete permanently | `4d6320d4` |
+| `GET /actuator/health` | Health | Skeleton |
+
+```mermaid
+sequenceDiagram
+    actor V as Visitor
+    participant S as URL shortener
+    participant DB as shortener-links
+    V->>S: GET /r/Qw7Lm2p
+    S->>DB: GetItem, consistent read
+    alt No such link
+        S-->>V: 404
+    else Expired
+        S-->>V: 410, click not counted
+    else Valid
+        S->>DB: UpdateItem clicks + 1, only if the link exists
+        Note over S,DB: If counting fails, log it and still redirect
+        S-->>V: 302 to the original URL, no-store
+    end
+```
+
+- **Codes** are random, inserted only if unused, with up to 5 attempts.
+- **Updates and deletes** are single conditional writes. They cannot lose a click or bring back a deleted link.
+- **URLs** must be `http` or `https`, at most 2048 characters, and not a private or loopback address.
+- **Creating links** is limited to 60 requests per client in 60 seconds.
+
+The full API is in [target/README.md](../target/README.md).
+
+## 11. Decisions and trade-offs
+
+| Decision | Why | Cost |
+|---|---|---|
+| Java decides the order, not a model | Predictable, testable, explainable | New step types need code |
+| Custom engine, not Step Functions or Temporal | Small, and runs on a laptop | Durability and scaling are our problem |
+| Agents return text and have no tools | They cannot run commands | They cannot try an idea before the build |
+| Tests written without seeing the code | Independent check | Few unit tests of single classes |
+| Two human approvals | Wrong plans stop early, and nothing ships unseen | Waiting time |
+| Architecture and impact in parallel | Faster | They can name different classes |
+| Docs and review in parallel | Faster | The reviewer does not see the new README |
+| DynamoDB | Conditional and atomic writes, no server to run | Reports need scans |
+
+## 12. Limits
+
+- One machine, one orchestrator process, macOS only. Artifacts are local files.
+- The applications run with the AWS profile you give them. Use a least-privilege one.
+- The reviewer token is shared and the name is typed in, so an approval does not prove who made it.
+- The audit trail reveals tampering only if someone checks the hashes, and someone with write access could rebuild it.
+- DynamoDB Local listens on all network interfaces.
+- The shortener has no login and no body size limit, and only creating links is rate limited.
+
+## 13. Path to production
+
+Suggested, not built:
+
+```mermaid
+flowchart LR
+    users(["Users"]) --> gw["API Gateway and WAF<br/>shared rate limits"]
+    gw --> app["Shortener<br/>Lambda or Fargate"]
+    app --> ddb[("DynamoDB")]
+    app --> q["SQS"] --> worker["Click counter"] --> ddb
+    team(["Reviewers"]) --> sso["Single sign-on"] --> orc["Orchestrator<br/>Fargate"]
+    orc --> br["Bedrock"]
+    orc --> iso["Isolated build service"]
+    orc --> s3[("S3<br/>artifacts")]
+    orc --> ddb2[("DynamoDB<br/>runs and events")]
+```
+
+| Prototype | Production | Why |
+|---|---|---|
+| Broad AWS profile | Least-privilege role for each application | Limit damage |
+| One writer | Version checks on each write | Several orchestrator instances |
+| Local artifact files | S3 with versioning and retention | Durable, protected evidence |
+| Count during the redirect | SQS and a consumer that ignores duplicates | Redirects do not wait for analytics |
+| Laptop | Lambda or Fargate, defined with CDK | Availability |
+| Limit in memory | API Gateway or WAF | Shared by all instances |
+| Shared token | Company single sign-on with roles | Real identity |
+| `sandbox-exec` | Isolated, single-use build machines | Stronger isolation |
+| Local logs | CloudWatch with alarms | Monitoring |

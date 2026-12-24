@@ -1,4 +1,6 @@
-# Task plan
+# Original task plan
+
+Written before the build and kept as a record. What changed: Bedrock was blocked, so the runs used Claude through Claude Code; the ambiguous scenario became "Let users delete their links."; and failure recovery was shown by a real failed build, not an injected one. Results are in [SUMMARY.md](SUMMARY.md).
 
 About 16 hours of building, plus a day to study and rehearse. Each step ends with a runnable check.
 
