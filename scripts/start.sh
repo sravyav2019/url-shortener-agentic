@@ -30,6 +30,11 @@ for port in 8000; do
     sleep 1
   done
 done
+# Maven downloads its test runner only when tests run, and the sandbox has no internet. Needed once per machine.
+if [ ! -d "$HOME/.m2/repository/org/apache/maven/surefire/surefire-junit-platform" ]; then
+  echo "first start: running the shortener tests once to fill the Maven cache"
+  mvn -q -B -f target/pom.xml test > runs/first-test.log 2>&1 || { echo "shortener tests failed, see runs/first-test.log"; exit 1; }
+fi
 command -v ollama >/dev/null && start ollama . ollama serve
 start orchestrator orchestrator "$JAVA" -jar target/orchestrator-0.1.0.jar
 
