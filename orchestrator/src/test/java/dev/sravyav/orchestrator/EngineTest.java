@@ -71,6 +71,22 @@ class EngineTest {
     }
 
     @Test
+    void buildExcerptKeepsTheMissingSymbol() {
+        String excerpt = SandboxWorkspace.excerpt("""
+                [INFO] Compiling 5 source files
+                [ERROR] /work/src/main/java/A.java:[31,53] cannot find symbol
+                  symbol:   variable Map
+                  location: class A
+                [ERROR] /work/src/main/java/A.java:[25,25] method f cannot be applied to given types;
+                  required: java.lang.String
+                  found:    no arguments
+                """);
+        assertTrue(excerpt.contains("symbol:   variable Map"));
+        assertTrue(excerpt.contains("required: java.lang.String"));
+        assertFalse(excerpt.contains("Compiling"));
+    }
+
+    @Test
     void graphRejectsCyclesAndMissingDependencies() {
         assertThrows(IllegalArgumentException.class,
                 () -> new Graph(Map.of("a", List.of("b"), "b", List.of("a"))));

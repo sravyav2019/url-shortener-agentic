@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit;
  * This limits damage; it is not a hardened sandbox.
  */
 public class SandboxWorkspace implements Workspace {
+    private static final java.util.regex.Pattern DETAIL =
+            java.util.regex.Pattern.compile("\\s*(symbol:|location:|required:|found:|reason:|Caused by:)");
     private final Path target;
     private final Path runs;
     private final Path home = Path.of(System.getProperty("user.home"));
@@ -124,9 +126,10 @@ public class SandboxWorkspace implements Workspace {
         return Files.exists(Path.of("/opt/homebrew/bin/mvn")) ? "/opt/homebrew/bin/mvn" : "/usr/local/bin/mvn";
     }
 
-    private static String excerpt(String log) {
+    /** Keeps the errors and the compiler's detail lines: "cannot find symbol" is no help without the symbol. */
+    static String excerpt(String log) {
         var important = log.lines().filter(l -> l.contains("ERROR") || l.contains("FAIL") || l.contains("Tests run")
-                || l.contains("BUILD")).limit(120).toList();
+                || l.contains("BUILD") || DETAIL.matcher(l).lookingAt()).limit(160).toList();
         return String.join("\n", important);
     }
 

@@ -18,8 +18,9 @@ final class Agents {
             Application code creates its own DynamoDB tables at startup if they do not exist.
             The only libraries are Spring Boot web MVC and actuator, the AWS SDK v2 DynamoDB module and, in \
             tests, spring-boot-starter-test. Use no other library: write things such as rate limiting yourself \
-            with java.util.concurrent. Servlet and validation packages are jakarta.*, never javax.*. \
-            Import every type you use and define every class you refer to.
+            with java.util.concurrent. There is no validation library: do not use @Valid or jakarta.validation, check \
+            input in plain code. Servlet classes are in jakarta.servlet, never javax. \
+            Import every type you use, including java.util ones such as Map, and define every class you refer to.
             """;
 
     private static final Map<String, String> ROLES = Map.of(
@@ -39,7 +40,12 @@ final class Agents {
                     Role: planner. Break the work into tasks with dependencies. Format: \
                     {"tasks":[{"id":"T1","title":"","dependsOn":[]}],"risk":"low, medium or high","validation":[""]}""",
             "code", """
-                    Role: developer. Write complete file contents, only under src/main/. Format: \
+                    Role: developer. Write complete file contents, only under src/main/. Use exactly the paths, \
+                    status codes and headers in the requirement. Annotate services and helpers with @Component or \
+                    @Service so Spring can inject them. Call methods with the parameters they declare. Keep data \
+                    in DynamoDB, not in memory, unless the requirement says otherwise. Define small request and \
+                    response types as records inside the class that uses them. If a build failed, fix every error \
+                    listed for the file; do not send the same content again. Format: \
                     {"files":[{"path":"src/main/...","content":""}],"notes":""}""",
             "tests", """
                     Role: test writer. Write black-box HTTP tests from the acceptance criteria and API contract, \
