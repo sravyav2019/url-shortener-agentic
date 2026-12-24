@@ -39,7 +39,7 @@ public class LinkRepository implements InitializingBean {
         this.client = client;
     }
 
-    /** expiresAt is null if the link never expires. */
+    /** expiresAt is null if the link has no expiry. */
     public record Link(String code, String url, long clicks, Instant expiresAt) {
         /** A link is expired from the instant expiresAt is reached. */
         public boolean isExpiredAt(Instant now) {
@@ -82,7 +82,7 @@ public class LinkRepository implements InitializingBean {
     }
 
     /**
-     * Stores a new link, which never expires if expiresAt is null. Returns false, leaving the existing
+     * Stores a new link, which has no expiry if expiresAt is null. Returns false, leaving the existing
      * link untouched, if the code is taken.
      */
     public boolean insert(String code, String url, Instant expiresAt) {
@@ -117,11 +117,34 @@ public class LinkRepository implements InitializingBean {
             return Optional.empty();
         }
         Map<String, AttributeValue> item = response.item();
-        // Absent for links without an expiry, including all links created before expiry was supported.
+        // Absent for links without an expiry, including links created before expiry was supported.
         AttributeValue expiry = item.get("expiresAt");
         Instant expiresAt = expiry == null ? null : Instant.ofEpochSecond(Long.parseLong(expiry.n()));
         return Optional.of(new Link(
                 code, item.get("url").s(), Long.parseLong(item.get("clicks").n()), expiresAt));
+    }
+
+    /**
+     * Atomically sets or replaces the expiry of an existing link and touches nothing else, so concurrent
+     * clicks are kept. Returns false, creating nothing, if the code does not exist.
+     */
+    public boolean updateExpiry(String code, Instant expiresAt) {
+        UpdateItemRequest request = UpdateItemRequest.builder()
+                .tableName(TABLE)
+                .key(key(code))
+                .updateExpression("SET #expiresAt = :expiresAt")
+                // Without this condition, UpdateItem would create an item for an unknown code.
+                .conditionExpression("attribute_exists(#code)")
+                .expressionAttributeNames(Map.of("#expiresAt", "expiresAt", "#code", "code"))
+                .expressionAttributeValues(Map.of(":expiresAt",
+                        AttributeValue.builder().n(Long.toString(expiresAt.getEpochSecond())).build()))
+                .build();
+        try {
+            client.updateItem(request);
+            return true;
+        } catch (ConditionalCheckFailedException e) {
+            return false;
+        }
     }
 
     /** Atomically adds one click. The short timeout stops a slow count from holding up the redirect. */

@@ -17,6 +17,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -31,6 +32,8 @@ public class LinkController {
     private static final int CODE_LENGTH = 7;
     private static final int MAX_ATTEMPTS = 5;
     private static final int MAX_EXPIRY_DAYS = 365;
+    private static final String INVALID_EXPIRY_MESSAGE =
+            "expiresInDays must be a whole number from 1 to " + MAX_EXPIRY_DAYS;
     private static final Pattern CODE = Pattern.compile("[0-9A-Za-z]{7}");
 
     private final SecureRandom random = new SecureRandom();
@@ -54,6 +57,8 @@ public class LinkController {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record AnalyticsResponse(String code, long clicks, String expiresAt) {}
 
+    public record ExpiryResponse(String code, String expiresAt) {}
+
     @PostMapping("/api/links")
     public ResponseEntity<CreateLinkResponse> create(@RequestBody(required = false) CreateLinkRequest request) {
         String url = request == null ? null : request.url();
@@ -67,6 +72,28 @@ public class LinkController {
             }
         }
         throw new IllegalStateException("Could not generate a unique code in " + MAX_ATTEMPTS + " attempts");
+    }
+
+    /**
+     * Sets or replaces the expiry of an existing link, expired or not. The body is a raw node so that a
+     * body that is not a JSON object can be told apart from an object with an invalid field.
+     */
+    @PatchMapping("/api/links/{code}")
+    public ResponseEntity<?> updateExpiry(@PathVariable("code") String code,
+            @RequestBody(required = false) JsonNode body) {
+        if (body == null || !body.isObject()) {
+            throw new InvalidExpiryException("request body must be a JSON object with expiresInDays");
+        }
+        JsonNode days = body.get("expiresInDays");
+        // expiryFrom takes a missing field to mean no expiry, which is right only when creating a link.
+        if (days == null) {
+            throw new InvalidExpiryException(INVALID_EXPIRY_MESSAGE);
+        }
+        Instant expiresAt = expiryFrom(days);
+        if (!CODE.matcher(code).matches() || !repository.updateExpiry(code, expiresAt)) {
+            return notFound();
+        }
+        return ResponseEntity.ok(new ExpiryResponse(code, format(expiresAt)));
     }
 
     @GetMapping("/r/{code}")
@@ -110,8 +137,7 @@ public class LinkController {
         }
         if (!days.isIntegralNumber() || !days.canConvertToInt()
                 || days.intValue() < 1 || days.intValue() > MAX_EXPIRY_DAYS) {
-            throw new InvalidExpiryException(
-                    "expiresInDays must be a whole number from 1 to " + MAX_EXPIRY_DAYS);
+            throw new InvalidExpiryException(INVALID_EXPIRY_MESSAGE);
         }
         // Stored as epoch seconds, so truncate here to keep every response identical.
         return Instant.now().truncatedTo(ChronoUnit.SECONDS).plus(Duration.ofDays(days.intValue()));

@@ -1,6 +1,6 @@
 # URL shortener
 
-A small URL shortener built with Java 21, Spring Boot 4.2 and DynamoDB. It creates random 7 character links with an optional expiry, redirects to the original URL, counts clicks and reports them per link.
+A small URL shortener built with Java 21, Spring Boot 4.2 and DynamoDB. It creates random 7 character links with an optional expiry that can be set or changed later, redirects to the original URL, counts clicks and reports them per link.
 
 ## Requirements
 
@@ -57,7 +57,16 @@ The credentials need `dynamodb:CreateTable`, `dynamodb:DescribeTable`, `dynamodb
 
 ## API
 
-No endpoint requires authentication. The 400, 404, 410 and 429 responses described below have a JSON body of the form `{"error": "message"}`.
+No endpoint requires authentication. This is a known limitation: the application is for local use only. In particular, anyone who knows a code can change that link's expiry.
+
+The 400, 404, 410 and 429 responses described below have a JSON body of the form `{"error": "message"}`.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/links` | Create a link |
+| `PATCH /api/links/{code}` | Set or change a link's expiry |
+| `GET /r/{code}` | Follow a link |
+| `GET /api/links/{code}/analytics` | Read a link's click count and expiry |
 
 ### Create a link
 
@@ -66,7 +75,7 @@ No endpoint requires authentication. The 400, 404, 410 and 429 responses describ
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `url` | String | Yes | The URL to shorten |
-| `expiresInDays` | Integer | No | 1 to 365. If omitted, the link never expires. |
+| `expiresInDays` | Integer | No | 1 to 365. If omitted, the link has no expiry unless one is [set later](#change-an-expiry). |
 
 Without an expiry:
 
@@ -98,7 +107,7 @@ Content-Type: application/json
 {"code":"Qw7Lm2p","shortUrl":"http://localhost:8081/r/Qw7Lm2p","expiresAt":"2026-12-31T10:15:30Z"}
 ```
 
-`expiresAt` is an ISO-8601 UTC time in whole seconds: the creation time plus `expiresInDays` periods of exactly 24 hours. The field is absent if the link never expires.
+`expiresAt` is an ISO-8601 UTC time in whole seconds: the creation time plus `expiresInDays` periods of exactly 24 hours. The field is absent if the link is created without an expiry.
 
 Posting the same URL again creates a new code.
 
@@ -143,6 +152,64 @@ An invalid `expiresInDays` returns:
 
 Host names are not resolved through DNS, so a public name that points to a private address is accepted.
 
+### Change an expiry
+
+`PATCH /api/links/{code}`
+
+Sets the expiry of an existing link, or replaces the one it has.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `expiresInDays` | Integer | Yes | 1 to 365, counted from the time of this request |
+
+```sh
+curl -i -X PATCH http://localhost:8081/api/links/Qw7Lm2p \
+  -H 'Content-Type: application/json' \
+  -d '{"expiresInDays": 30}'
+```
+
+```
+HTTP/1.1 200
+Content-Type: application/json
+
+{"code":"Qw7Lm2p","expiresAt":"2027-01-23T10:15:30Z"}
+```
+
+`expiresAt` is an ISO-8601 UTC time in whole seconds: the time of the request plus `expiresInDays` periods of exactly 24 hours. It does not depend on the old expiry, so the new one may be earlier or later.
+
+- It works for links that have no expiry, including links created before expiry was supported.
+- An expired link works again, and its click count continues from where it was.
+- The URL and click count never change, even if the link is being followed at the same time. Other fields in the body, such as `url`, are ignored.
+- If several requests change the same link at once, the last write wins.
+- An expiry can be replaced but not removed: `null` returns 400.
+- These requests are not rate limited and do not count towards the limit on creating links.
+
+| Status | When |
+| --- | --- |
+| 200 | The expiry was set |
+| 400 | The body or `expiresInDays` is not acceptable. Nothing is changed. |
+| 404 | The code does not exist. No link is created. |
+
+The body is checked first, so an invalid body returns 400 even if the code does not exist.
+
+If `expiresInDays` is missing or is not a JSON integer from 1 to 365, the response is 400. The same values are rejected as when creating a link, including `0`, `366`, `1.5`, `7.0`, `"7"`, `true` and `null`:
+
+```json
+{"error":"expiresInDays must be a whole number from 1 to 365"}
+```
+
+If the body is missing, is not valid JSON or is not a JSON object, the response is 400 with:
+
+```json
+{"error":"request body must be a JSON object with expiresInDays"}
+```
+
+If the code does not exist, the response is 404 with:
+
+```json
+{"error":"link not found"}
+```
+
 ### Follow a link
 
 `GET /r/{code}`
@@ -175,6 +242,8 @@ Cache-Control: no-store
 {"error":"link has expired"}
 ```
 
+To make an expired link work again, [change its expiry](#change-an-expiry).
+
 ### Read analytics
 
 `GET /api/links/{code}/analytics`
@@ -187,10 +256,10 @@ curl http://localhost:8081/api/links/aB3xY9z/analytics
 {"code":"aB3xY9z","clicks":1}
 ```
 
-If the link has an expiry, the response includes the same `expiresAt` that was returned when it was created:
+If the link has an expiry, the response includes its current `expiresAt`, whether that was set at creation or changed later:
 
 ```json
-{"code":"Qw7Lm2p","clicks":1,"expiresAt":"2026-12-31T10:15:30Z"}
+{"code":"Qw7Lm2p","clicks":1,"expiresAt":"2027-01-23T10:15:30Z"}
 ```
 
 Analytics remain available after a link has expired. A new link has 0 clicks. Returns 404 if the code does not exist.
@@ -204,6 +273,7 @@ Each client can make 60 `POST /api/links` requests in any 60 second window. Furt
 ```
 
 - Requests that return 400 count towards the limit. Requests that return 429 do not.
+- Only creating links is limited. The other endpoints, including `PATCH /api/links/{code}`, are not.
 - A client is identified by its remote address. `X-Forwarded-For` is ignored, so behind a reverse proxy all users share the proxy's limit.
 - The limit is held in memory, so each application instance counts separately and a restart resets it.
 
@@ -216,7 +286,7 @@ All data is in one DynamoDB table, `shortener-links`, with on-demand billing.
 | `code` | String | Partition key, 7 base62 characters |
 | `url` | String | The URL as submitted |
 | `clicks` | Number | Starts at 0, incremented atomically |
-| `expiresAt` | Number | Expiry time in epoch seconds (UTC). Absent if the link never expires. |
+| `expiresAt` | Number | Expiry time in epoch seconds (UTC). Absent if the link has no expiry. |
 
 The application creates the table at startup and waits for it to become active before it serves requests. An existing table is left as it is. If creation fails for any other reason, startup stops with an error containing:
 
@@ -226,11 +296,13 @@ Could not create DynamoDB table 'shortener-links'
 
 Locally, the usual cause is that DynamoDB Local is not running at `app.dynamodb.endpoint`.
 
-Links expire only if `expiresInDays` was given when they were created. Links created before expiry was supported have no `expiresAt` attribute, so they never expire and need no migration.
+Links have no expiry unless one was given at creation or set later with `PATCH /api/links/{code}`. Links created before expiry was supported have no `expiresAt` attribute and need no migration.
 
-Expired links are kept in the table so that their analytics still work. Do not enable DynamoDB TTL on `expiresAt`: it would delete expired links, and both their short URLs and their analytics would then return 404.
+Changing an expiry is a single conditional update that writes only `expiresAt`, so it cannot create a link, change a URL or lose clicks counted at the same time.
 
-There is no API to edit or delete links, or to change an expiry.
+Expired links are kept in the table so that their analytics still work and they can be made to work again. Do not enable DynamoDB TTL on `expiresAt`: it would delete expired links, and both their short URLs and their analytics would then return 404.
+
+There is no API to change a link's URL, delete a link or remove an expiry.
 
 ## Tests
 
@@ -247,10 +319,10 @@ The classes are in `src/main/java/dev/sravyav/shortener`.
 | Class | Role |
 | --- | --- |
 | `ShortenerApplication` | Entry point |
-| `LinkController` | The three endpoints, code generation and expiry checks |
+| `LinkController` | The four endpoints, code generation and expiry checks |
 | `UrlValidator` | Checks on submitted URLs |
 | `InvalidUrlException` | Signals a rejected URL |
-| `InvalidExpiryException` | Signals a rejected `expiresInDays` |
+| `InvalidExpiryException` | Signals a rejected `expiresInDays` or a rejected body when changing an expiry |
 | `ApiExceptionHandler` | Turns invalid input into 400 responses |
 | `RateLimitInterceptor` | Per-client limit on creating links |
 | `WebConfig` | Applies the rate limit to `/api/links` |

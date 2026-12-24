@@ -1,5 +1,6 @@
 package dev.sravyav.shortener;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,8 +20,13 @@ public class ApiExceptionHandler {
         return badRequest(e.getMessage());
     }
 
+    /** PATCH takes only an expiry, so the message about a url string would be misleading there. */
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<Map<String, String>> unreadableBody(HttpMessageNotReadableException e) {
+    public ResponseEntity<Map<String, String>> unreadableBody(
+            HttpMessageNotReadableException e, HttpServletRequest request) {
+        if ("PATCH".equals(request.getMethod())) {
+            return badRequest("request body must be a JSON object with expiresInDays");
+        }
         return badRequest("request body must be valid JSON with a url string");
     }
 
