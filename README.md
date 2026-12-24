@@ -58,7 +58,9 @@ The dashboard asks for the token in `runs/reviewer-token`. Logs are in `runs/`; 
 - Bedrock is blocked on the author's account, so `live` mode is unproven.
 - Brownfield: done. Run `cdf80cf6` added optional link expiry to the existing code. The first build passed all 116 tests, 78 of them existing and unchanged. Checked by hand against AWS DynamoDB, including a link created before the change.
 - Second brownfield run: `79a2d99b` added `PATCH /api/links/{code}` to change an expiry. Started and approved in the dashboard. The first build passed all 181 tests, 116 of them existing and unchanged, and it was checked by hand against AWS DynamoDB.
-- The ambiguous scenario has not been run.
+- Ambiguous: done. Run `4d6320d4` was asked only to "Let users delete their links." It stopped to ask who may delete a link, then built `DELETE /api/links/{code}` from the answer. The first build passed all 215 tests, and it was checked by hand against AWS DynamoDB.
+
+Results, limitations and trade-offs are in [docs/SUMMARY.md](docs/SUMMARY.md).
 
 ## Test
 
@@ -74,6 +76,6 @@ mvn -f orchestrator/pom.xml test   # graph, approvals, retry, rollback, re-plan,
 - The reviewer token identifies no individual; the reviewer name is self-declared.
 - The audit trail is hash-chained but not tamper-proof.
 - The generated shortener limits creates per IP address and per instance; behind a load balancer all users would share one limit.
-- The shortener has no request body size limit. A very large body is read into memory before it is rejected. `PATCH` also has no rate limit, and anyone who knows a code can change its expiry. Fix these before exposing the app.
+- The shortener has no request body size limit. A very large body is read into memory before it is rejected. `PATCH` and `DELETE` have no rate limit, and anyone who knows a code can change that link's expiry or delete it. Fix these before exposing the app.
 - Docs and review run in parallel, so the reviewer does not see the new README.
 - Replay needs a recording from an earlier live run.
