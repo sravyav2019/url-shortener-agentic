@@ -1,0 +1,64 @@
+<h1>Agentic delivery dashboard</h1>
+@if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+
+<section>
+  <h2>Reviewer</h2>
+  <label>Token <input type="password" [(ngModel)]="token" placeholder="from runs/reviewer-token" /></label>
+  <label>Your name <input [(ngModel)]="reviewer" /></label>
+</section>
+
+<section>
+  <h2>New run</h2>
+  <label>Scenario <input [(ngModel)]="scenario" /></label>
+  <label>Mode <select [(ngModel)]="mode"><option value="live">live (Bedrock)</option><option value="local">local (Ollama)</option><option value="replay">replay (recorded)</option></select></label>
+  <label><input type="checkbox" [(ngModel)]="injectFailure" /> inject one test failure</label>
+  <textarea rows="3" [(ngModel)]="requirement" aria-label="Requirement" placeholder="Requirement"></textarea>
+  <button (click)="start()">Start</button>
+  <label>Or open run <input [(ngModel)]="runId" (change)="open()" /></label>
+</section>
+
+@if (run(); as r) {
+  <section>
+    <h2>Run {{ r.id }}: {{ r.status }} <small>revision {{ r.revision }}, {{ r.mode }}</small></h2>
+    <p>{{ r.requirement }}</p>
+    <table>
+      <tr><th>Step</th><th>Waits for</th><th>State</th><th>Attempts</th><th></th></tr>
+      @for (n of r.nodes; track n.id) {
+        <tr [class]="n.state">
+          <td>{{ n.id }}</td><td>{{ n.dependsOn.join(', ') }}</td><td>{{ n.state }}</td><td>{{ n.attempts }}</td>
+          <td><button (click)="view(n.id)">view</button></td>
+        </tr>
+      }
+    </table>
+
+    @if (waiting(); as w) {
+      <h3>Approval needed: {{ w.id }}</h3>
+      <p>View the earlier steps before deciding. Plan hash <code>{{ r.planHash.slice(0, 12) }}</code></p>
+      <input [(ngModel)]="reason" placeholder="Reason" aria-label="Reason" />
+      <button (click)="decide(true)">Approve</button>
+      <button (click)="decide(false)">Reject</button>
+    }
+
+    <h3>Act on this run</h3>
+    <textarea rows="2" [(ngModel)]="text" aria-label="Answer or new requirement" placeholder="Answers, or a changed requirement"></textarea>
+    <button (click)="act('clarify')" [disabled]="r.status !== 'WAITING_INPUT'">Send answers</button>
+    <button (click)="act('replan')">Change requirement</button>
+    <button (click)="act('retry')" [disabled]="r.status !== 'FAILED'">Retry</button>
+    <button (click)="act('cancel')">Stop</button>
+  </section>
+
+  @if (artifact(); as a) {
+    <section><h2>Output of {{ a.node }}</h2><pre>{{ a.body | json }}</pre></section>
+  }
+
+  <section>
+    <h2>Audit trail</h2>
+    <table>
+      @for (e of events(); track e.seq) {
+        <tr><td>{{ e.at | date: 'HH:mm:ss' }}</td><td>{{ e.actor }}</td><td>{{ e.node }}</td><td>{{ e.to }}</td><td>{{ e.reason.slice(0, 160) }}</td></tr>
+      }
+    </table>
+  </section>
+}
+
+<section><h2>Metrics</h2><pre>{{ metrics() | json }}</pre></section>

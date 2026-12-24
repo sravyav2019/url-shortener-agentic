@@ -1,52 +1,41 @@
 # Task plan
 
-Each task ends with a runnable check and its own commit.
+About 16 hours of building, plus a day to study and rehearse. Each step ends with a runnable check.
 
-## Day 1: shortener
+| When | Task | Done when |
+|---|---|---|
+| Setup | Install JDK 21, Maven, DynamoDB Local | versions print |
+| Day 1, 0-1h | Skeletons for orchestrator, target, web | both Java apps compile |
+| Day 1, 1-4h | Graph, scheduler, gates, approvals, event log | parallel, join and pause/resume tests pass |
+| Day 1, 4-6h | Bedrock adapter, JSON contracts, isolated runner | a generated edit is applied and tested; build cannot read AWS keys |
+| Day 1, 6-8h | Greenfield run | create, redirect, analytics work |
+| Day 2, 0-2h | Brownfield run: link expiry with injected failure | legacy and expiry tests pass; failure evidence kept |
+| Day 2, 2-3h | Ambiguous run: clarify, change, re-plan | old approval rejected, new one given |
+| Day 2, 3-5h | Angular dashboard and metrics | runs driven from the browser |
+| Day 2, 5-8h | Fixes, README, summary, rehearsal | a fresh clone runs |
 
-| ID | Task | Needs | Done when |
-|---|---|---|---|
-| T0 | Install JDK 21, Maven, DynamoDB Local | - | versions print |
-| T1 | Maven skeleton (`shortener`, `orchestrator`), CI | T0 | `mvn verify` passes |
-| T2 | Create, redirect, analytics, disable | T1 | unit and integration tests pass |
-| T3 | Angular links page | T2 | create and view clicks in the browser |
+## Scenarios
 
-## Day 2: orchestrator
+| Type | Requirement | Shows |
+|---|---|---|
+| Greenfield | Build create, redirect and click count from the skeleton | parallel work, join, approvals |
+| Brownfield | Add optional expiry; 410 when expired; old links unchanged | impact analysis, retry, rollback |
+| Ambiguous | "Make links expire automatically" | questions, 30 days changed to 7, re-planning |
 
-| ID | Task | Needs | Done when |
-|---|---|---|---|
-| T4 | Graph, parallel, join, event log | T1 | ordering and resume tests pass |
-| T5 | Gates, policies, approvals, clarification loop, impact analysis, task plan | T4 | rejected approval stops the run |
-| T6 | Retry, rollback, safe stop, re-planning | T5 | injected failures recover or stop |
-| T7 | Work copy with real compile and test | T6 | bad code fails the gate |
-| T8 | Scripted agents, metrics | T7 | one run completes end to end |
+## Tests
 
-## Day 3: scenarios and delivery
+Scheduler fork and join, cycles, denied and stale approvals, retry limit, rollback, cancel, restart, URL validation, redirect, clicks, expiry. All three scenarios run against the real target build.
 
-| ID | Task | Needs | Done when |
-|---|---|---|---|
-| T9 | Angular workflow page: graph state, approve, reject, metrics | T8 | a run is driven from the browser |
-| T10 | Greenfield, brownfield (link expiry), ambiguous ("make links safer") | T8 | three run reports |
-| T11 | Bedrock agent; record its output for replay | T8 | each scenario has one live run |
-| T12 | CDK deploy to Lambda (optional) | T3 | `cdk synth` passes |
-| T13 | Setup, testing approach, summary, demo script | all | a fresh clone runs from the README |
+## If behind
 
-## Cut order if short of time
-
-1. AWS deployment (keep `cdk synth`).
-2. Workflow page (use REST calls).
-3. Links page.
-
-Never cut: governance, live LLM run, three scenarios, tests, final summary.
-
-T11 is done before T10 so scenarios record real output.
+Drop UI detail first (use REST calls). Never drop: live Bedrock run, approvals, real tests, three scenarios, final summary.
 
 ## 10-minute demo
 
 | Minutes | Show |
 |---|---|
-| 0-2 | Architecture and shortener |
-| 2-5 | Greenfield run with approval, injected failure, recovery |
-| 5-7 | Brownfield impact analysis, ambiguous clarification |
-| 7-9 | Parallel join, audit log, metrics |
-| 9-10 | Test evidence and limitations |
+| 0-2 | Architecture and graph |
+| 2-5 | Greenfield |
+| 5-7 | Brownfield failure and recovery |
+| 7-9 | Ambiguous input and re-planning |
+| 9-10 | Audit, metrics, limitations |

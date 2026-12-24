@@ -1,21 +1,18 @@
 # Requirement coverage
 
-Planned coverage. Nothing is implemented yet; evidence gets added as tasks finish.
+Engine behaviour is covered by `orchestrator` tests. Greenfield runs have so far rolled back at the build gate; the brownfield and ambiguous scenarios have not been run.
 
-| Requirement | Design | Task |
+| Requirement | Where in the design | Built in |
 |---|---|---|
-| Requirement understanding | Requirements step, clarification loop | T5 |
-| Task decomposition | Per-requirement task graph | T5 |
-| Brownfield codebase reasoning | Impact analysis step | T5, T10 |
-| Workflow orchestration | Architecture section 6 | T4-T8 |
-| Code, API/schema, tests, docs | Shortener, OpenAPI, implement/tests/docs branches | T2, T7 |
-| Validation and risk control | Gates, policies, risk table | T5-T7 |
-| Controlled autonomy | Autonomy boundaries, approvals | T5, T9 |
-| Final engineering summary | Per-run report and `docs/SUMMARY.md` (plan, artifacts, risks, assumptions, limitations) | T13 |
-| Working prototype | Shortener, orchestrator, UI | T2-T9 |
-| Architecture overview | `ARCHITECTURE.md` | done (proposed) |
-| Greenfield, brownfield, ambiguous | Three scenarios | T10 |
-| Test and documentation improvements | Brownfield scenario adds missing tests and docs | T10 |
-| Setup, testing approach, limitations, trade-offs | README and docs | T13 |
+| Requirement understanding | Requirements agent, clarification | Day 2, 2-3h |
+| Task decomposition | Planner agent | Day 1, 4-6h |
+| Brownfield codebase reasoning | Architecture and impact agent | Day 2, 0-2h |
+| Orchestration | Sections 4 and 6 | Day 1, 1-4h |
+| Code, API and schema, tests, docs | Target API, agents; publish OpenAPI and table schema | Days 1-2 |
+| Validation and risk control | Sections 7 and 9 | Day 1 |
+| Controlled autonomy | Approvals, guardrails | Day 1, 1-4h |
+| Final engineering summary | Per-run report and `docs/SUMMARY.md` | Day 2, 5-8h |
+| Three scenarios | Task plan | Days 1-2 |
+| Setup, testing approach, limitations, trade-offs | README and docs | Day 2, 5-8h |
 
-Java, AWS and Angular are our choices; the assignment does not require them.
+Java, Angular and Bedrock are our choices; the assignment does not require them.

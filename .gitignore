@@ -1,0 +1,10 @@
+.DS_Store
+target/target/
+orchestrator/target/
+runs/
+web/node_modules/
+web/dist/
+web/.angular/
+*.log
+.idea/
+scenarios/recordings/

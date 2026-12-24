@@ -1,0 +1,12 @@
+:host { display: block; max-width: 960px; margin: auto; padding: 16px; font-family: system-ui, sans-serif; }
+section { border: 1px solid #ccc; border-radius: 8px; padding: 12px; margin: 12px 0; }
+label { display: inline-block; margin: 0 12px 8px 0; }
+textarea { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+td, th { border-bottom: 1px solid #ddd; padding: 4px; text-align: left; }
+tr.SUCCEEDED td:nth-child(3) { color: #137333; }
+tr.RUNNING td:nth-child(3) { color: #1a56c4; }
+tr.WAITING_APPROVAL td:nth-child(3), tr.WAITING_INPUT td:nth-child(3) { color: #a15c00; font-weight: 600; }
+tr.FAILED td:nth-child(3), tr.ROLLED_BACK td:nth-child(3) { color: #b3261e; }
+pre { overflow: auto; max-height: 360px; }
+.error { color: #b3261e; }
