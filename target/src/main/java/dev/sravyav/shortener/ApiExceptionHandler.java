@@ -14,6 +14,11 @@ public class ApiExceptionHandler {
         return badRequest(e.getMessage());
     }
 
+    @ExceptionHandler(InvalidExpiryException.class)
+    public ResponseEntity<Map<String, String>> invalidExpiry(InvalidExpiryException e) {
+        return badRequest(e.getMessage());
+    }
+
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, String>> unreadableBody(HttpMessageNotReadableException e) {
         return badRequest("request body must be valid JSON with a url string");

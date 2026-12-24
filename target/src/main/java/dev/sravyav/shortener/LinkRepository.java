@@ -1,6 +1,8 @@
 package dev.sravyav.shortener;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.beans.factory.InitializingBean;
@@ -37,7 +39,13 @@ public class LinkRepository implements InitializingBean {
         this.client = client;
     }
 
-    public record Link(String code, String url, long clicks) {}
+    /** expiresAt is null if the link never expires. */
+    public record Link(String code, String url, long clicks, Instant expiresAt) {
+        /** A link is expired from the instant expiresAt is reached. */
+        public boolean isExpiredAt(Instant now) {
+            return expiresAt != null && !now.isBefore(expiresAt);
+        }
+    }
 
     /** Runs during bean initialisation, so the table is ready before the web server accepts requests. */
     @Override
@@ -73,14 +81,21 @@ public class LinkRepository implements InitializingBean {
         }
     }
 
-    /** Stores a new link. Returns false, leaving the existing link untouched, if the code is taken. */
-    public boolean insert(String code, String url) {
+    /**
+     * Stores a new link, which never expires if expiresAt is null. Returns false, leaving the existing
+     * link untouched, if the code is taken.
+     */
+    public boolean insert(String code, String url, Instant expiresAt) {
+        Map<String, AttributeValue> item = new HashMap<>();
+        item.put("code", AttributeValue.builder().s(code).build());
+        item.put("url", AttributeValue.builder().s(url).build());
+        item.put("clicks", AttributeValue.builder().n("0").build());
+        if (expiresAt != null) {
+            item.put("expiresAt", AttributeValue.builder().n(Long.toString(expiresAt.getEpochSecond())).build());
+        }
         PutItemRequest request = PutItemRequest.builder()
                 .tableName(TABLE)
-                .item(Map.of(
-                        "code", AttributeValue.builder().s(code).build(),
-                        "url", AttributeValue.builder().s(url).build(),
-                        "clicks", AttributeValue.builder().n("0").build()))
+                .item(item)
                 .conditionExpression("attribute_not_exists(#code)")
                 .expressionAttributeNames(Map.of("#code", "code"))
                 .build();
@@ -102,7 +117,11 @@ public class LinkRepository implements InitializingBean {
             return Optional.empty();
         }
         Map<String, AttributeValue> item = response.item();
-        return Optional.of(new Link(code, item.get("url").s(), Long.parseLong(item.get("clicks").n())));
+        // Absent for links without an expiry, including all links created before expiry was supported.
+        AttributeValue expiry = item.get("expiresAt");
+        Instant expiresAt = expiry == null ? null : Instant.ofEpochSecond(Long.parseLong(expiry.n()));
+        return Optional.of(new Link(
+                code, item.get("url").s(), Long.parseLong(item.get("clicks").n()), expiresAt));
     }
 
     /** Atomically adds one click. The short timeout stops a slow count from holding up the redirect. */

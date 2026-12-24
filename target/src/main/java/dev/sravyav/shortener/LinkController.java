@@ -1,7 +1,11 @@
 package dev.sravyav.shortener;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.net.URI;
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -17,6 +21,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 public class LinkController {
@@ -25,6 +30,7 @@ public class LinkController {
     private static final String ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     private static final int CODE_LENGTH = 7;
     private static final int MAX_ATTEMPTS = 5;
+    private static final int MAX_EXPIRY_DAYS = 365;
     private static final Pattern CODE = Pattern.compile("[0-9A-Za-z]{7}");
 
     private final SecureRandom random = new SecureRandom();
@@ -39,21 +45,25 @@ public class LinkController {
         this.baseUrl = stripTrailingSlashes(baseUrl);
     }
 
-    public record CreateLinkRequest(String url) {}
+    /** expiresInDays is a raw node so that its JSON type can be checked before any coercion. */
+    public record CreateLinkRequest(String url, JsonNode expiresInDays) {}
 
-    public record CreateLinkResponse(String code, String shortUrl) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record CreateLinkResponse(String code, String shortUrl, String expiresAt) {}
 
-    public record AnalyticsResponse(String code, long clicks) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record AnalyticsResponse(String code, long clicks, String expiresAt) {}
 
     @PostMapping("/api/links")
     public ResponseEntity<CreateLinkResponse> create(@RequestBody(required = false) CreateLinkRequest request) {
         String url = request == null ? null : request.url();
         validator.validate(url);
+        Instant expiresAt = expiryFrom(request.expiresInDays());
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             String code = newCode();
-            if (repository.insert(code, url)) {
+            if (repository.insert(code, url, expiresAt)) {
                 return ResponseEntity.status(HttpStatus.CREATED)
-                        .body(new CreateLinkResponse(code, baseUrl + "/r/" + code));
+                        .body(new CreateLinkResponse(code, baseUrl + "/r/" + code, format(expiresAt)));
             }
         }
         throw new IllegalStateException("Could not generate a unique code in " + MAX_ATTEMPTS + " attempts");
@@ -64,6 +74,9 @@ public class LinkController {
         Optional<LinkRepository.Link> link = findLink(code);
         if (link.isEmpty()) {
             return notFound();
+        }
+        if (link.get().isExpiredAt(Instant.now())) {
+            return expired();
         }
         try {
             repository.countClick(code);
@@ -82,11 +95,30 @@ public class LinkController {
         if (link.isEmpty()) {
             return notFound();
         }
-        return ResponseEntity.ok(new AnalyticsResponse(code, link.get().clicks()));
+        return ResponseEntity.ok(
+                new AnalyticsResponse(code, link.get().clicks(), format(link.get().expiresAt())));
     }
 
     private Optional<LinkRepository.Link> findLink(String code) {
         return CODE.matcher(code).matches() ? repository.find(code) : Optional.empty();
+    }
+
+    /** Returns null, meaning no expiry, only if the field was omitted. An explicit JSON null is a NullNode. */
+    private static Instant expiryFrom(JsonNode days) {
+        if (days == null) {
+            return null;
+        }
+        if (!days.isIntegralNumber() || !days.canConvertToInt()
+                || days.intValue() < 1 || days.intValue() > MAX_EXPIRY_DAYS) {
+            throw new InvalidExpiryException(
+                    "expiresInDays must be a whole number from 1 to " + MAX_EXPIRY_DAYS);
+        }
+        // Stored as epoch seconds, so truncate here to keep every response identical.
+        return Instant.now().truncatedTo(ChronoUnit.SECONDS).plus(Duration.ofDays(days.intValue()));
+    }
+
+    private static String format(Instant expiresAt) {
+        return expiresAt == null ? null : expiresAt.toString();
     }
 
     private String newCode() {
@@ -101,6 +133,13 @@ public class LinkController {
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("error", "link not found"));
+    }
+
+    private static ResponseEntity<Map<String, String>> expired() {
+        return ResponseEntity.status(HttpStatus.GONE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .cacheControl(CacheControl.noStore())
+                .body(Map.of("error", "link has expired"));
     }
 
     private static String stripTrailingSlashes(String value) {
