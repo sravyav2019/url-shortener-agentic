@@ -1,6 +1,6 @@
 # Architecture
 
-Status: orchestrator, shortener skeleton and dashboard built and tested locally. Local-model runs reach the build gate and roll back on compile errors, so the shortener features do not exist yet.
+Status: orchestrator and dashboard built. The agents built the shortener in `target/` in run `111f66dd` using Claude Opus 5.6. Runs with the local 7b model rolled back at the build gate. Brownfield and ambiguous scenarios are still to be run.
 
 ## 1. Goal
 
@@ -11,13 +11,13 @@ Turn a requirement into a tested, approved, reviewable code change. The orchestr
 | Folder | What it is |
 |---|---|
 | `orchestrator/` | Spring Boot: dependency graph, agents, gates, policies, approvals, run API, isolated runner |
-| `target/` | Separate Spring Boot URL shortener. Starts as an empty skeleton; agents build the features |
+| `target/` | Separate Spring Boot URL shortener. Started as an empty skeleton; agents built the features |
 | `web/` | Angular dashboard |
 | `scenarios/` | Scenario inputs, recorded model replies, fault fixtures |
 | `docs/` | Design, setup, summary |
 
 ```
-Angular ──> orchestrator ──> Claude on Amazon Bedrock (or recorded replies)
+Angular ──> orchestrator ──> Claude (Bedrock or Claude Code login), Ollama, or recorded replies
                  │──> AWS DynamoDB: runs and audit events
                  │──> artifact files (hashed)
                  └──> macOS sandbox ──> throw-away copy of target/
@@ -73,14 +73,14 @@ requirements ──unclear──> ask human ──> new revision
 
 Agents return schema-checked JSON. They never run commands. Build and test are plain Java, so no model grades its own work.
 
-Model access: Anthropic Java SDK on Bedrock, default `global.anthropic.claude-opus-5-6`, using the `bedrock-dev` profile. Local mode uses the open-weight `qwen2.5-coder:7b` through Ollama, with no cloud call; there the developer agent writes one file per call. Replay mode reruns recorded replies and is labelled as such.
+Model access: Anthropic Java SDK on Bedrock, default `global.anthropic.claude-opus-5-6`, using the `bedrock-dev` profile. `claude` mode runs the `claude` command with the user's own login, no tools and no API keys in its environment; it is for personal use on one machine. Local mode uses the open-weight `qwen2.5-coder:7b` through Ollama, with no cloud call; there the developer agent writes one file per call. Replay mode reruns recorded replies and is labelled as such.
 
 ## 6. Control and recovery
 
 | Need | Design |
 |---|---|
 | Approval | Reviewer token checked on the server; records reviewer, decision, reason, revision and plan hash; old approvals rejected; agents cannot approve |
-| Retry | Transient model errors: 3 attempts with backoff; rejected requests are not retried. Failed build: up to 3 repair attempts; in local mode only the files the build log names are rewritten |
+| Retry | Transient model errors: 3 attempts with backoff; rejected requests are not retried. Failed build: up to 3 repair attempts; files not sent again are kept, and an agent may answer that its files are not the cause; in local mode only the files the build log names are rewritten |
 | Fallback | Pause for manual input, or replay mode chosen explicitly |
 | Rollback | Reset the disposable worktree to its approved base and keep the evidence |
 | Safe stop | Cancel stops scheduling and kills build processes |
@@ -91,7 +91,7 @@ Model access: Anthropic Java SDK on Bedrock, default `global.anthropic.claude-op
 
 | Area | Rule |
 |---|---|
-| Running generated code | `sandbox-exec`: localhost only, no orchestrator ports, no home directory or AWS credentials, empty environment, 5 minute limit, offline Maven |
+| Running generated code | `sandbox-exec`: localhost only, no orchestrator ports, no home directory or AWS credentials, empty environment, 5 minute limit, offline Maven. Mockito is loaded as a Java agent because the sandbox blocks self-attach |
 | Files | Only `src/main` and `src/test` inside the worktree; size and type limits |
 | Change control | No build file, dependency, IAM or deployment changes by agents |
 | Security and compliance | Secret and unsafe-change scan; report if no dependency scan is available; no personal data sent or logged |
@@ -109,6 +109,7 @@ Success rate, retries per node, rollbacks per run, mean time from failure to rec
 |---|---|
 | Plausible but wrong code | build, tests, human approval |
 | Weak tests | tests written from criteria, reviewed |
+| Architecture and impact run in parallel and may name different classes | plan approval; the developer sees both. Running impact after architecture would remove the mismatch |
 | Instructions hidden in input | fixed commands, path limits |
 | Runaway cost | attempt and time limits |
 

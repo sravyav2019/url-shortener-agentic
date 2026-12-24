@@ -69,7 +69,8 @@ public class SandboxWorkspace implements Workspace {
                     "-s", settings.toString(), "-gs", settings.toString(),
                     "-Dmaven.repo.local=" + home.resolve(".m2/repository"),
                     "-Djansi.tmpdir=" + work.resolve("tmp"),
-                    "-Daether.syncContext.named.factory=rwlock-local", "-f", work.resolve("pom.xml").toString(), "test");
+                    "-Daether.syncContext.named.factory=rwlock-local", "-DargLine=" + mockitoAgent(),
+                    "-f", work.resolve("pom.xml").toString(), "test");
             Path log = run.resolve("build.log");
             var builder = new ProcessBuilder(command).directory(work.toFile()).redirectErrorStream(true)
                     .redirectOutput(log.toFile());
@@ -120,6 +121,27 @@ public class SandboxWorkspace implements Workspace {
                 (allow file-write* (subpath "%2$s"))
                 (deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd"))
                 """.formatted(home, work);
+    }
+
+    /**
+     * Mockito normally attaches itself to the running JVM, which the sandbox blocks. Loading it when the test JVM
+     * starts needs no extra permission.
+     */
+    private String mockitoAgent() throws IOException {
+        Path versions = home.resolve(".m2/repository/org/mockito/mockito-core");
+        if (!Files.isDirectory(versions)) return "";
+        try (var list = Files.list(versions)) {
+            return list.filter(v -> v.getFileName().toString().matches("\\d+(\\.\\d+)*"))
+                    .map(v -> v.resolve("mockito-core-" + v.getFileName() + ".jar"))
+                    .filter(Files::exists)
+                    .max(Comparator.comparing(SandboxWorkspace::version, java.util.Arrays::compare))
+                    .map(jar -> "-javaagent:" + jar).orElse("");
+        }
+    }
+
+    private static int[] version(Path jar) {
+        return java.util.Arrays.stream(jar.getParent().getFileName().toString().split("\\."))
+                .mapToInt(Integer::parseInt).toArray();
     }
 
     private static String mvn() {

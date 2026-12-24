@@ -52,7 +52,8 @@ final class Agents {
                     only under src/test/, never naming application classes. Follow HealthTest: @SpringBootTest with \
                     a random port and java.net.http.HttpClient (which does not follow redirects). For JSON use \
                     tools.jackson.databind.ObjectMapper (Jackson 3). DynamoDB Local is running and keeps data \
-                    between tests, so use unique values. Return complete file contents. Format: \
+                    between tests, so use unique values. The application also keeps state between tests: put a test \
+                    that uses up a limit in its own class with @DirtiesContext. Return complete file contents. Format: \
                     {"files":[{"path":"src/test/...","content":""}],"notes":""}""",
             "docs", """
                     Role: documenter. Update README.md for the project as it now is, including API examples. \

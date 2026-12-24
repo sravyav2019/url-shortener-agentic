@@ -2,7 +2,7 @@
 
 A requirement goes in; AI agents design, code, test and document it; automated gates check the work; a person approves before anything is applied.
 
-Apps run on your machine and keep data in AWS DynamoDB (`us-west-2`, profile `dev`). Tests of generated code use a throw-away DynamoDB Local. Claude on Amazon Bedrock is the model; `local` mode replaces it with an open model on your machine. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Apps run on your machine and keep data in AWS DynamoDB (`us-west-2`, profile `dev`). Tests of generated code use a throw-away DynamoDB Local. Agents use Claude on Amazon Bedrock (`live`), Claude through your own Claude Code login (`claude`), or an open model on your machine (`local`). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Prerequisites
 
@@ -13,6 +13,7 @@ Apps run on your machine and keep data in AWS DynamoDB (`us-west-2`, profile `de
 - AWS CLI, and a profile named `dev` with DynamoDB access in `us-west-2`. Change the name in `orchestrator/src/main/resources/application.properties`. Prefer a least-privilege user; DynamoDB requests are billed
 - A model, one of:
   - local: `brew install ollama && ollama pull qwen2.5-coder:7b` (free; often writes code that fails the build)
+  - your own Claude login: install Claude Code and sign in with `claude`. Personal use on your own machine only; for anything shared or deployed use Bedrock or an API key
   - Amazon Bedrock: a profile `bedrock-dev` (not root) allowed to invoke the model, with model access enabled on the account
 
 ## Run
@@ -25,9 +26,9 @@ Apps run on your machine and keep data in AWS DynamoDB (`us-west-2`, profile `de
    ```sh
    (cd web && npm install && npm start)
    ```
-3. Start a run. Use `--local` for Ollama; leave it out for Bedrock.
+3. Start a run. Use `--claude` for your Claude login or `--local` for Ollama; leave both out for Bedrock.
    ```sh
-   scripts/orc.py start greenfield "Build the URL shortener from the empty skeleton. POST /api/links ..." --local
+   scripts/orc.py start greenfield "Build the URL shortener from the empty skeleton. POST /api/links ..." --claude
    scripts/orc.py status RUN_ID
    ```
 4. If it stops at `WAITING_INPUT`, read the questions and answer.
@@ -42,8 +43,10 @@ Apps run on your machine and keep data in AWS DynamoDB (`us-west-2`, profile `de
    ```
 6. Only after release approval are the files written to `target/`. Then run the shortener on :8081.
    ```sh
-   APP_DYNAMODB_ENDPOINT= AWS_PROFILE=dev mvn -f target/pom.xml spring-boot:run
+   mvn -f target/pom.xml -DskipTests package
+   SERVER_ADDRESS=127.0.0.1 AWS_PROFILE=dev java -jar target/target/shortener-0.1.0.jar --app.dynamodb.endpoint=
    ```
+   It creates the AWS table `shortener-links`. It has no login, so the address setting keeps it on this machine. See [target/README.md](target/README.md) for the API and example calls.
 7. Stop. The shortener and dashboard stop with Ctrl-C.
    ```sh
    scripts/stop.sh
@@ -53,7 +56,11 @@ The dashboard asks for the token in `runs/reviewer-token`. Logs are in `runs/`; 
 
 ## Status
 
-The orchestrator and its tests work. No local-model run has yet produced shortener code that compiles, so `target/` is still the skeleton and runs have ended in `ROLLED_BACK`. Bedrock is blocked on the author's account. The brownfield and ambiguous scenarios have not been run.
+- Greenfield: done. Run `111f66dd` (mode `claude`, Claude Opus 5.6) built the shortener now in `target/`. All 78 of its tests pass in the sandbox, the review found no blockers, and create, redirect, analytics, URL checks and the rate limit were checked by hand against AWS DynamoDB.
+- That run needed one human fix. Its first build passed 75 of 78 tests; the other 3 failed because the sandbox stopped Mockito from starting. The sandbox runner was fixed and the run retried. The generated code was not edited.
+- Local model: every completed `qwen2.5-coder:7b` run was rolled back at the build gate.
+- Bedrock is blocked on the author's account, so `live` mode is unproven.
+- The brownfield and ambiguous scenarios have not been run.
 
 ## Test
 
@@ -68,4 +75,5 @@ mvn -f orchestrator/pom.xml test   # graph, approvals, retry, rollback, re-plan,
 - DynamoDB Local listens on all network interfaces; run on a trusted network.
 - The reviewer token identifies no individual; the reviewer name is self-declared.
 - The audit trail is hash-chained but not tamper-proof.
+- The generated shortener limits creates per IP address and per instance; behind a load balancer all users would share one limit.
 - Replay needs a recording from an earlier live run.

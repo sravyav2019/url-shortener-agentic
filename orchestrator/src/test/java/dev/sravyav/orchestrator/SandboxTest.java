@@ -31,6 +31,11 @@ class SandboxTest {
                         assertThrows(Exception.class, () -> new Socket("1.1.1.1", 443).close());
                         assertThrows(Exception.class, () -> new Socket("localhost", 8010).close());
                     }
+                    @Test void mockitoWorks() {
+                        var list = org.mockito.Mockito.spy(new java.util.ArrayList<String>());
+                        org.mockito.Mockito.doReturn(7).when(list).size();
+                        org.junit.jupiter.api.Assertions.assertEquals(7, list.size());
+                    }
                 }
                 """.formatted(secret, home, home);
         try (var listener = new java.net.ServerSocket()) {

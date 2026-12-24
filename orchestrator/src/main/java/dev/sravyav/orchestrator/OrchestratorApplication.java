@@ -47,9 +47,10 @@ public class OrchestratorApplication {
 
     @Bean
     Models models(@Value("${app.aws-profile}") String profile, @Value("${app.aws-region}") String region,
-                  @Value("${app.model}") String model, @Value("${app.local-model}") String localModel, @Value("${app.recordings-dir}") String recordingsDir,
+                  @Value("${app.model}") String model, @Value("${app.local-model}") String localModel,
+                  @Value("${app.claude-cli-model}") String cliModel, @Value("${app.recordings-dir}") String recordingsDir,
                   @Value("${app.runs-dir}") String runsDir) {
-        return new Models.Default(profile, region, model, localModel, path(recordingsDir), path(runsDir));
+        return new Models.Default(profile, region, model, localModel, cliModel, path(recordingsDir), path(runsDir));
     }
 
     @Bean

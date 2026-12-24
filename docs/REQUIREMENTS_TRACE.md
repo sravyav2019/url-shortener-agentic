@@ -1,6 +1,6 @@
 # Requirement coverage
 
-Engine behaviour is covered by `orchestrator` tests. Greenfield runs have so far rolled back at the build gate; the brownfield and ambiguous scenarios have not been run.
+Engine behaviour is covered by `orchestrator` tests. The greenfield scenario is complete (run `111f66dd`, 78 of 78 generated tests pass). The brownfield and ambiguous scenarios have not been run, and `docs/SUMMARY.md` is not written.
 
 | Requirement | Where in the design | Built in |
 |---|---|---|

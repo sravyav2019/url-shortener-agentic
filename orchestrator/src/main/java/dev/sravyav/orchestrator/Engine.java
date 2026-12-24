@@ -27,6 +27,7 @@ public class Engine {
     private final Models models;
     private final Path runsDir;
     private final Graph graph = Graph.sdlc();
+    private static final Set<String> MODES = Set.of("live", "local", "claude", "replay");
     private final ExecutorService workers = Executors.newFixedThreadPool(2);
     private final Map<String, Run> cache = new ConcurrentHashMap<>();
 
@@ -48,7 +49,7 @@ public class Engine {
         run.id = UUID.randomUUID().toString().substring(0, 8);
         run.requirement = requirement;
         run.scenario = scenario;
-        run.mode = "replay".equals(mode) || "local".equals(mode) ? mode : "live";
+        run.mode = MODES.contains(mode) ? mode : "live";
         run.injectFailure = injectFailure;
         run.createdAt = System.currentTimeMillis();
         run.baseHash = Json.sha256(Json.write(workspace.sources()));
@@ -120,8 +121,30 @@ public class Engine {
             var planned = sourceFilesToWrite(run, sources);
             if (!planned.isEmpty()) return writeFileByFile(run, id, revision, sources, prompt, recording, planned);
         }
-        return ask(run, id, revision, recording, Agents.system(id), prompt,
-                out -> Agents.check(id, out, sources));
+        boolean repair = run.nodes.get(id).feedback != null;
+        String reply = ask(run, id, revision, recording, Agents.system(id), prompt, out -> {
+            // On a repair the agent may say that its files are not the cause; the build then decides again.
+            if (!repair || !out.path("files").isArray() || !out.path("files").isEmpty()) Agents.check(id, out, sources);
+        });
+        if (!repair) return reply;
+        var answer = Json.object(reply);
+        if (answer.path("files").isEmpty()) {
+            synchronized (run) {
+                audit(run, id, id, "UNCHANGED", "no file changed: " + answer.path("notes").asText());
+            }
+        }
+        return withPreviousFiles(run, id, reply, sources);
+    }
+
+    /** A repair may send only the files it changed; the others stay as they were in the failed attempt. */
+    private String withPreviousFiles(Run run, String id, String reply, Map<String, String> sources) {
+        var files = new LinkedHashMap<String, JsonNode>();
+        for (String version : List.of(artifact(run, id), reply)) {
+            Json.object(version).path("files").forEach(f -> files.put(f.path("path").asText(), f));
+        }
+        String merged = Json.write(Map.of("files", files.values()));
+        Agents.check(id, Json.object(merged), sources);
+        return merged;
     }
 
     /**
@@ -154,7 +177,8 @@ public class Engine {
                         .append("</input>");
             }
             request.append("\nAll files to write: ").append(String.join(", ", planned.keySet()))
-                    .append("\nReply with only this one file: ").append(path);
+                    .append(feedback == null ? "\nReply with only this one file: "
+                            : "\nReply with this file and any missing class of yours that it needs: ").append(path);
             String reply = ask(run, id, revision, recording + ++call * 100_000, Agents.system(id), request.toString(), out -> {
                 Agents.check(id, out, sources);
                 boolean sent = out.get("files").valueStream().anyMatch(f -> path.equals(f.path("path").asText()));
@@ -248,7 +272,8 @@ public class Engine {
         var feedback = run.nodes.get(id).feedback;
         if (feedback != null) {
             text.append("<input name=\"failed build of your previous attempt\">").append(feedback).append("</input>\n")
-                    .append("Your previous files were: ").append(artifact(run, id));
+                    .append("If the log names a missing class that is yours, add its file. Files you do not send ")
+                    .append("again are kept; none can be deleted.\nYour previous files were: ").append(artifact(run, id));
         }
         return text.toString();
     }
@@ -436,7 +461,7 @@ public class Engine {
         synchronized (run) {
             if (run.status != Run.Status.FAILED) throw new IllegalStateException("Nothing has failed");
             resume(run);
-            if ("replay".equals(mode) || "live".equals(mode) || "local".equals(mode)) run.mode = mode;
+            if (MODES.contains(mode)) run.mode = mode;
             run.status = Run.Status.RUNNING;
             run.nodes.values().forEach(n -> {
                 if (n.state == Run.State.FAILED) n.state = Run.State.PENDING;

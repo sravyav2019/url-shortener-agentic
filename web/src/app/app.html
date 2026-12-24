@@ -10,7 +10,7 @@
 <section>
   <h2>New run</h2>
   <label>Scenario <input [(ngModel)]="scenario" /></label>
-  <label>Mode <select [(ngModel)]="mode"><option value="live">live (Bedrock)</option><option value="local">local (Ollama)</option><option value="replay">replay (recorded)</option></select></label>
+  <label>Mode <select [(ngModel)]="mode"><option value="live">live (Bedrock)</option><option value="claude">claude (your Claude login)</option><option value="local">local (Ollama)</option><option value="replay">replay (recorded)</option></select></label>
   <label><input type="checkbox" [(ngModel)]="injectFailure" /> inject one test failure</label>
   <textarea rows="3" [(ngModel)]="requirement" aria-label="Requirement" placeholder="Requirement"></textarea>
   <button (click)="start()">Start</button>

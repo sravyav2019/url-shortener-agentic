@@ -4,11 +4,11 @@ import json, os, sys, urllib.request, urllib.error
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = "http://localhost:8080/api"
-HELP = """orc.py start SCENARIO "requirement" [--local|--replay] [--inject-failure]
+HELP = """orc.py start SCENARIO "requirement" [--claude|--local|--replay] [--inject-failure]
 orc.py status RUN            orc.py show RUN NODE       orc.py events RUN
 orc.py approve RUN YOUR_NAME "reason"                   orc.py reject RUN YOUR_NAME "reason"
 orc.py answer RUN "answers"  orc.py change RUN "new requirement"
-orc.py retry RUN [live|local|replay]   orc.py cancel RUN      orc.py metrics"""
+orc.py retry RUN [live|claude|local|replay]   orc.py cancel RUN      orc.py metrics"""
 
 def call(path, body=None, post=False):
     headers = {"Content-Type": "application/json"}
@@ -32,7 +32,7 @@ def main(a):
     cmd, rest = a[0], a[1:]
     if cmd == "start":
         show(call("/runs", {"scenario": rest[0], "requirement": rest[1],
-                            "mode": "replay" if "--replay" in rest else "local" if "--local" in rest else "live",
+                            "mode": "replay" if "--replay" in rest else "local" if "--local" in rest else "claude" if "--claude" in rest else "live",
                             "injectFailure": "--inject-failure" in rest}))
     elif cmd == "status": show(call(f"/runs/{rest[0]}"))
     elif cmd == "show": print(json.dumps(call(f"/runs/{rest[0]}/artifacts/{rest[1]}"), indent=2))

@@ -18,11 +18,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sts.StsClient;
 
-/** Where agent replies come from: live Claude on Bedrock, or a labelled recording of an earlier live run. */
+/** Where agent replies come from: Claude on Bedrock, Claude Code's own login, Ollama, or an earlier recording. */
 public interface Models {
 
     String complete(String mode, String scenario, String agent, int attempt, String system, String user);
@@ -32,13 +33,16 @@ public interface Models {
         private final String region;
         private final String model;
         private final String localModel;
+        private final String cliModel;
         private final Path recordings;
         private final Path logs;
         private AnthropicClient client;
 
-        public Default(String profile, String region, String model, String localModel, Path recordings, Path logs) {
+        public Default(String profile, String region, String model, String localModel, String cliModel,
+                       Path recordings, Path logs) {
             this.logs = logs;
             this.localModel = localModel;
+            this.cliModel = cliModel;
             this.profile = profile;
             this.region = region;
             this.model = model;
@@ -50,7 +54,11 @@ public interface Models {
             Path file = recordings.resolve(scenario).resolve(agent + "-" + attempt + ".json");
             try {
                 if ("replay".equals(mode)) return Files.readString(file);
-                String reply = "local".equals(mode) ? local(agent, system, user) : live(system, user);
+                String reply = switch (mode) {
+                    case "local" -> local(agent, system, user);
+                    case "claude" -> claudeCli(agent, system, user);
+                    default -> live(system, user);
+                };
                 Files.createDirectories(file.getParent());
                 Files.writeString(file, reply);
                 return reply;
@@ -105,6 +113,58 @@ public interface Models {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Model call cancelled", e);
             }
+        }
+
+        /**
+         * Claude through the Claude Code command and the login of the person running this. For personal use on
+         * one machine only; anything deployed or shared needs Bedrock or an API key.
+         */
+        private String claudeCli(String agent, String system, String user) throws IOException {
+            Files.createDirectories(logs);
+            Path work = Files.createTempDirectory("agent-"); // an empty folder, so no project settings are picked up
+            Path prompt = work.resolve("prompt.txt");
+            Path output = logs.resolve("model-" + agent + ".json");
+            Files.writeString(prompt, user);
+            // No tools: the agent can only return text. Safe mode also skips the person's plugins and hooks.
+            var builder = new ProcessBuilder("claude", "-p", "--safe-mode", "--strict-mcp-config", "--tools", "",
+                    "--no-session-persistence", "--output-format", "json", "--model", cliModel,
+                    "--effort", "medium", "--system-prompt", system)
+                    .directory(work.toFile())
+                    .redirectInput(prompt.toFile())
+                    .redirectOutput(output.toFile())
+                    .redirectError(logs.resolve("model-" + agent + ".err").toFile());
+            keepOnlyLogin(builder.environment());
+            Process process = builder.start();
+            try {
+                if (!process.waitFor(15, TimeUnit.MINUTES)) {
+                    throw new IllegalStateException("Claude command took over 15 minutes");
+                }
+                return cliReply(Files.readString(output));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Model call cancelled", e);
+            } finally {
+                process.destroyForcibly();
+                Files.deleteIfExists(prompt);
+                Files.deleteIfExists(work);
+            }
+        }
+
+        /** Without API keys or provider settings the command can use only the saved login, never paid API access. */
+        static void keepOnlyLogin(Map<String, String> environment) {
+            environment.keySet().removeIf(name -> !name.equals("CLAUDE_CONFIG_DIR")
+                    && (name.startsWith("ANTHROPIC") || name.startsWith("CLAUDE")));
+        }
+
+        static String cliReply(String output) {
+            if (output.isBlank()) throw new IllegalStateException("Claude command gave no output, see runs/model-*.err");
+            var json = Json.object(output);
+            String result = json.path("result").asText();
+            if (json.path("is_error").asBoolean() || !"end_turn".equals(json.path("stop_reason").asText())) {
+                throw new IllegalStateException("Claude command did not finish normally: "
+                        + json.path("stop_reason").asText() + " " + result);
+            }
+            return result;
         }
 
         private String live(String system, String user) {

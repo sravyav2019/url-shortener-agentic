@@ -174,7 +174,7 @@ class EngineTest {
                     + "{\"path\":\"src/main/java/B.java\",\"change\":\"create\"}]}";
             case "plan" -> "{\"tasks\":[{\"id\":\"T1\",\"dependsOn\":[]}]}";
             case "code" -> {
-                String path = user.substring(user.indexOf("Reply with only this one file: ") + 31);
+                String path = user.substring(user.lastIndexOf(": ") + 2);
                 asked.add(path);
                 yield "{\"files\":[{\"path\":\"" + path + "\",\"content\":\"x\"}]}";
             }
@@ -192,6 +192,71 @@ class EngineTest {
         assertEquals(List.of("src/main/java/A.java", "src/main/java/B.java", "src/main/java/B.java"), asked);
         approve(run, "release");
         assertTrue(workspace.promoted.keySet().containsAll(List.of("src/main/java/A.java", "src/main/java/B.java")));
+    }
+
+    @Test
+    void repairKeepsFilesItDoesNotSendAgain() throws Exception {
+        var prompts = Collections.synchronizedList(new ArrayList<String>());
+        Models models = (mode, scenario, agent, attempt, system, user) -> switch (agent) {
+            case "requirements" -> "{\"summary\":\"s\",\"acceptanceCriteria\":[\"a\"],\"questions\":[]}";
+            case "architecture" -> "{\"design\":\"d\",\"apiContract\":\"c\"}";
+            case "impact" -> "{\"affectedFiles\":[{\"path\":\"src/main/java/A.java\",\"change\":\"create\"}]}";
+            case "plan" -> "{\"tasks\":[{\"id\":\"T1\",\"dependsOn\":[]}]}";
+            case "code" -> {
+                prompts.add(user);
+                String path = prompts.size() == 1 ? "src/main/java/A.java" : "src/main/java/Missing.java";
+                yield "{\"files\":[{\"path\":\"" + path + "\",\"content\":\"x\"}]}";
+            }
+            case "tests" -> "{\"files\":[{\"path\":\"src/test/java/ATest.java\",\"content\":\"y\"}]}";
+            case "docs" -> "{\"files\":[{\"path\":\"README.md\",\"content\":\"# x\"}]}";
+            default -> "{\"findings\":[],\"rollback\":\"revert\"}";
+        };
+        workspace.failures = 1;
+        engine = new Engine(store, workspace, models, dir);
+        var run = engine.start("build it", "t", "claude", false);
+        assertEquals("claude", run.mode);
+        await(run, Run.Status.WAITING_APPROVAL);
+        approve(run, "plan");
+        await(run, Run.Status.WAITING_APPROVAL);
+        assertEquals(2, prompts.size()); // one call per attempt, not one per file
+        assertTrue(prompts.get(1).contains("add its file"));
+        approve(run, "release");
+        assertTrue(workspace.promoted.keySet().containsAll(
+                List.of("src/main/java/A.java", "src/main/java/Missing.java")));
+    }
+
+    @Test
+    void repairMayLeaveFilesUnchangedWhenTheyAreNotTheCause() throws Exception {
+        Models models = (mode, scenario, agent, attempt, system, user) -> switch (agent) {
+            case "requirements" -> "{\"summary\":\"s\",\"acceptanceCriteria\":[\"a\"],\"questions\":[]}";
+            case "architecture" -> "{\"design\":\"d\",\"apiContract\":\"c\"}";
+            case "impact" -> "{\"affectedFiles\":[]}";
+            case "plan" -> "{\"tasks\":[{\"id\":\"T1\",\"dependsOn\":[]}]}";
+            case "code" -> user.contains("failed build") ? "{\"files\":[],\"notes\":\"not my code\"}"
+                    : "{\"files\":[{\"path\":\"src/main/java/A.java\",\"content\":\"x\"}]}";
+            case "tests" -> "{\"files\":[{\"path\":\"src/test/java/ATest.java\",\"content\":\"y\"}]}";
+            default -> throw new IllegalStateException("not reached");
+        };
+        workspace.failures = Engine.REPAIRS + 1;
+        engine = new Engine(store, workspace, models, dir);
+        var run = engine.start("build it", "t", "claude", false);
+        await(run, Run.Status.WAITING_APPROVAL);
+        approve(run, "plan");
+        await(run, Run.Status.ROLLED_BACK); // unchanged replies still use up the repair limit
+        assertTrue(engine.artifact(run, "code").contains("A.java"));
+        assertEquals(Engine.REPAIRS, store.events(run.id).stream().filter(e -> "UNCHANGED".equals(e.get("to"))).count());
+    }
+
+    @Test
+    void claudeCommandUsesOnlyTheLoginAndRejectsUnfinishedReplies() {
+        var environment = new HashMap<>(Map.of("ANTHROPIC_API_KEY", "k", "CLAUDE_CODE_USE_BEDROCK", "1", "PATH", "/bin"));
+        Models.Default.keepOnlyLogin(environment);
+        assertEquals(Map.of("PATH", "/bin"), environment);
+        assertEquals("{}", Models.Default.cliReply("{\"is_error\":false,\"stop_reason\":\"end_turn\",\"result\":\"{}\"}"));
+        assertThrows(IllegalStateException.class, () -> Models.Default.cliReply(
+                "{\"is_error\":true,\"stop_reason\":\"end_turn\",\"result\":\"usage limit reached\"}"));
+        assertThrows(IllegalStateException.class, () -> Models.Default.cliReply(
+                "{\"is_error\":false,\"stop_reason\":\"max_tokens\",\"result\":\"{\"}"));
     }
 
     @Test
