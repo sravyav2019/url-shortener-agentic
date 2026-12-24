@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
+import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.DescribeTableRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
@@ -141,6 +142,23 @@ public class LinkRepository implements InitializingBean {
                 .build();
         try {
             client.updateItem(request);
+            return true;
+        } catch (ConditionalCheckFailedException e) {
+            return false;
+        }
+    }
+
+    /** Permanently deletes a link and its click count. Returns false if the code does not exist. */
+    public boolean delete(String code) {
+        DeleteItemRequest request = DeleteItemRequest.builder()
+                .tableName(TABLE)
+                .key(key(code))
+                // Without this condition, DeleteItem would also succeed for an unknown code.
+                .conditionExpression("attribute_exists(#code)")
+                .expressionAttributeNames(Map.of("#code", "code"))
+                .build();
+        try {
+            client.deleteItem(request);
             return true;
         } catch (ConditionalCheckFailedException e) {
             return false;
