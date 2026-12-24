@@ -6,9 +6,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = "http://localhost:8080/api"
 HELP = """orc.py start SCENARIO "requirement" [--claude|--local|--replay] [--inject-failure]
 orc.py status RUN            orc.py show RUN NODE       orc.py events RUN
-orc.py approve RUN YOUR_NAME "reason"                   orc.py reject RUN YOUR_NAME "reason"
 orc.py answer RUN "answers"  orc.py change RUN "new requirement"
-orc.py retry RUN [live|claude|local|replay]   orc.py cancel RUN      orc.py metrics"""
+orc.py retry RUN [live|claude|local|replay]   orc.py cancel RUN      orc.py metrics
+Plan and release are approved in the dashboard: http://localhost:4200"""
 
 def call(path, body=None, post=False):
     headers = {"Content-Type": "application/json"}
@@ -39,12 +39,6 @@ def main(a):
     elif cmd == "events":
         for e in call(f"/runs/{rest[0]}/events"):
             print(e["seq"], e["actor"], e.get("node") or "-", e["to"], e["reason"][:160].replace("\n", " "))
-    elif cmd in ("approve", "reject"):
-        run = call(f"/runs/{rest[0]}")
-        waiting = [n["id"] for n in run["nodes"] if n["state"] == "WAITING_APPROVAL"]
-        if not waiting: sys.exit("Nothing is waiting for approval")
-        show(call(f"/runs/{rest[0]}/approve", {"node": waiting[0], "approved": cmd == "approve", "reviewer": rest[1],
-                  "reason": rest[2], "revision": run["revision"], "planHash": run["planHash"]}))
     elif cmd == "answer": show(call(f"/runs/{rest[0]}/clarify", {"text": rest[1]}))
     elif cmd == "change": show(call(f"/runs/{rest[0]}/replan", {"text": rest[1]}))
     elif cmd == "retry": show(call(f"/runs/{rest[0]}/retry", {"text": rest[1] if len(rest) > 1 else ""}))

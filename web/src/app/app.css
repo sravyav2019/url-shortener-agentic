@@ -10,3 +10,8 @@ tr.WAITING_APPROVAL td:nth-child(3), tr.WAITING_INPUT td:nth-child(3) { color: #
 tr.FAILED td:nth-child(3), tr.ROLLED_BACK td:nth-child(3) { color: #b3261e; }
 pre { overflow: auto; max-height: 360px; }
 .error { color: #b3261e; }
+.approval { border: 2px solid #a15c00; border-radius: 8px; padding: 0 12px 12px; margin: 12px 0; }
+.approval li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.approval button { margin-right: 8px; padding: 6px 14px; }
+details { margin: 8px 0; }
+.approval li code { margin-left: 6px; }

@@ -36,11 +36,7 @@ Apps run on your machine and keep data in AWS DynamoDB (`us-west-2`, profile `de
    scripts/orc.py show RUN_ID requirements
    scripts/orc.py answer RUN_ID "your answers"
    ```
-5. At `WAITING_APPROVAL`, review, then decide. There are two approvals: plan and release.
-   ```sh
-   scripts/orc.py show RUN_ID plan
-   scripts/orc.py approve RUN_ID your-name "reason"
-   ```
+5. At `WAITING_APPROVAL`, open the run in the dashboard. It shows what you are approving; enter the token, your name and a reason, then approve or reject. There are two approvals: plan and release.
 6. Only after release approval are the files written to `target/`. Then run the shortener on :8081.
    ```sh
    mvn -f target/pom.xml -DskipTests package

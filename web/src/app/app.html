@@ -10,10 +10,10 @@
 <section>
   <h2>New run</h2>
   <label>Scenario <input [(ngModel)]="scenario" /></label>
-  <label>Mode <select [(ngModel)]="mode"><option value="live">live (Bedrock)</option><option value="claude">claude (your Claude login)</option><option value="local">local (Ollama)</option><option value="replay">replay (recorded)</option></select></label>
+  <label>Mode <select [(ngModel)]="mode"><option value="claude">claude (your Claude login)</option><option value="live">live (Bedrock)</option><option value="local">local (Ollama)</option><option value="replay">replay (recorded)</option></select></label>
   <label><input type="checkbox" [(ngModel)]="injectFailure" /> inject one test failure</label>
   <textarea rows="3" [(ngModel)]="requirement" aria-label="Requirement" placeholder="Requirement"></textarea>
-  <button (click)="start()">Start</button>
+  <button (click)="start()" [disabled]="sending() || !token.trim() || !requirement.trim()">Start</button>
   <label>Or open run <input [(ngModel)]="runId" (change)="open()" /></label>
 </section>
 
@@ -32,11 +32,58 @@
     </table>
 
     @if (waiting(); as w) {
-      <h3>Approval needed: {{ w.id }}</h3>
-      <p>View the earlier steps before deciding. Plan hash <code>{{ r.planHash.slice(0, 12) }}</code></p>
-      <input [(ngModel)]="reason" placeholder="Reason" aria-label="Reason" />
-      <button (click)="decide(true)">Approve</button>
-      <button (click)="decide(false)">Reject</button>
+      <div class="approval">
+        <h3>Approval needed: {{ w.id }}</h3>
+        @if (w.id === 'release') {
+          <p>Approving writes the files to <code>target/</code>. Rejecting ends the run and changes nothing.</p>
+        } @else {
+          <p>Approving lets the agents write code in a separate folder. Rejecting ends the run.</p>
+        }
+        @if (evidence(); as e) {
+          @if (e.requirements; as q) {
+            <h4>What will be built</h4>
+            <p>{{ q.summary }}</p>
+            <ol>@for (c of q.acceptanceCriteria; track $index) { <li>{{ c }}</li> }</ol>
+            <details><summary>Assumptions ({{ q.assumptions?.length ?? 0 }})</summary>
+              <ul>@for (a of q.assumptions; track $index) { <li>{{ a }}</li> }</ul></details>
+          }
+          @if (e.impact; as i) {
+            <h4>Files affected</h4>
+            <ul>@for (f of i.affectedFiles; track f.path) { <li><strong>{{ f.change }}</strong> <code>{{ f.path }}</code></li> }</ul>
+            <details><summary>Risks ({{ i.risks?.length ?? 0 }})</summary>
+              <ul>@for (x of i.risks; track $index) { <li>{{ x }}</li> }</ul></details>
+          }
+          @if (e.plan; as p) {
+            <details><summary>Tasks ({{ p.tasks.length }}), risk: {{ p.risk }}</summary>
+              <ol>@for (t of p.tasks; track t.id) { <li>{{ t.title }}</li> }</ol></details>
+          }
+          @if (e.build; as b) {
+            <h4>Build: {{ b.passed ? 'passed' : 'FAILED' }}</h4>
+            <p>{{ testTotal(b.log) }}</p>
+            <details><summary>Code changes</summary><pre>{{ b.diff }}</pre></details>
+          }
+          @if (e.review; as v) {
+            <h4>Review findings ({{ v.findings.length }})</h4>
+            <p>{{ v.summary }}</p>
+            <ul>@for (f of v.findings; track $index) { <li><strong>{{ f.severity }}</strong>: {{ f.detail }}</li> }</ul>
+            <details><summary>How to roll back</summary><p>{{ v.rollback }}</p></details>
+          }
+        }
+        <label>Reason <input [(ngModel)]="reason" size="50" /></label>
+        <div>
+          <button class="approve" (click)="decide(true)" [disabled]="sending() || !!missing()">Approve {{ w.id }}</button>
+          <button class="reject" (click)="decide(false)" [disabled]="sending() || !!missing()">Reject {{ w.id }}</button>
+          <span role="status">{{ missing() }}</span>
+        </div>
+      </div>
+    }
+
+    @if (r.status === 'WAITING_INPUT') {
+      <div class="approval">
+        <h3>The agents need answers</h3>
+        <ol>@for (q of evidence()?.requirements?.questions; track $index) { <li>{{ q }}</li> }</ol>
+        <p>Type your answers below, then click Send answers.</p>
+      </div>
     }
 
     <h3>Act on this run</h3>
