@@ -20,6 +20,11 @@ public class ApiExceptionHandler {
         return badRequest(e.getMessage());
     }
 
+    @ExceptionHandler(InvalidAliasException.class)
+    public ResponseEntity<Map<String, String>> invalidAlias(InvalidAliasException e) {
+        return badRequest(e.getMessage());
+    }
+
     /** PATCH takes only an expiry, so the message about a url string would be misleading there. */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, String>> unreadableBody(
