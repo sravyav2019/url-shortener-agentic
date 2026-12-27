@@ -1,12 +1,12 @@
 # URL shortener
 
-A small URL shortener built with Java 21, Spring Boot 4.2 and DynamoDB. It creates short links with a random 7 character code or a custom alias that you choose, and with an optional expiry that can be set or changed later. It redirects to the original URL, counts clicks and reports them per link. Links can be deleted, except those with [certain aliases](#delete-a-link).
+A small URL shortener with a user API, built with Java 21, Spring Boot 4.2 and DynamoDB. It creates short links with a random 7 character code or a custom alias that you choose, and with an optional expiry that can be set or changed later. It redirects to the original URL, counts clicks and reports them per link. Links can be deleted, except those with [certain aliases](#delete-a-link). It also creates, reads, replaces and deletes users, see [Users](#users).
 
 ## Requirements
 
 - Java 21
 - Maven
-- DynamoDB: DynamoDB Local for development and tests, or a table in AWS
+- DynamoDB: DynamoDB Local for development and tests, or tables in AWS
 
 ## Run locally
 
@@ -22,7 +22,7 @@ Then start the application:
 mvn spring-boot:run
 ```
 
-It listens on http://localhost:8081. Check that it is up:
+It listens on http://localhost:8081. On startup it creates the `shortener-links` and `users` tables if they do not exist. Check that it is up:
 
 ```sh
 curl http://localhost:8081/actuator/health
@@ -55,13 +55,13 @@ AWS_PROFILE=my-profile java -jar target/shortener-0.1.0.jar \
   --app.base-url=https://short.example.com
 ```
 
-The credentials need `dynamodb:CreateTable`, `dynamodb:DescribeTable`, `dynamodb:PutItem`, `dynamodb:GetItem`, `dynamodb:UpdateItem` and `dynamodb:DeleteItem` on the `shortener-links` table. `mvn package` runs the tests, so DynamoDB Local must be running.
+The credentials need `dynamodb:CreateTable`, `dynamodb:DescribeTable`, `dynamodb:PutItem`, `dynamodb:GetItem`, `dynamodb:UpdateItem` and `dynamodb:DeleteItem` on the `shortener-links` and `users` tables. `mvn package` runs the tests, so DynamoDB Local must be running.
 
 ## API
 
-No endpoint requires authentication, and links have no owner. This is a known limitation: anyone who knows a code can change that link's expiry or, if the code can be [deleted](#delete-a-link), permanently delete the link, and the code is visible in every short URL. Aliases may also be easier to guess than random codes. This is acceptable only because the application is for local use.
+No endpoint requires authentication, and links have no owner. This is a known limitation: anyone who knows a code can change that link's expiry or, if the code can be [deleted](#delete-a-link), permanently delete the link, and the code is visible in every short URL. Aliases may also be easier to guess than random codes. This is acceptable only because the application is for local use. The [user endpoints](#users) have the same limitation.
 
-The 400, 404, 409, 410, 413 and 429 responses described below have a JSON body of the form `{"error": "message"}`.
+The 400, 404, 409, 410, 413, 429 and 500 responses described below have a JSON body of the form `{"error": "message"}`.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -76,7 +76,7 @@ The 400, 404, 409, 410, 413 and 429 responses described below have a JSON body o
 
 ### Request body size
 
-Every request body is limited to 10 KB, which is 10,240 bytes. The limit applies to every method and path, including `GET` and `DELETE`, and is checked before the request is processed. A body larger than the limit returns:
+Every request body, including those sent to the user endpoints, is limited to 10 KB, which is 10,240 bytes. The limit applies to every method and path, including `GET` and `DELETE`, and is checked before the request is processed. A body larger than the limit returns:
 
 ```
 HTTP/1.1 413
@@ -172,6 +172,7 @@ Without an alias, posting the same URL again creates a new code.
 | 409 | The alias is already taken |
 | 413 | The request body is larger than 10 KB, see [Request body size](#request-body-size). No link is created. |
 | 429 | The client is over the rate limit |
+| 500 | DynamoDB failed, see [Server errors](#server-errors) |
 
 A request returns 400 when:
 
@@ -276,6 +277,7 @@ The field is absent if the link has no expiry.
 | 404 | The code does not exist, or is not of a valid code or alias form. No database lookup is made for a code of the wrong form. |
 | 410 | The link has expired. The response has no URL, click count or expiry. |
 | 413 | The request body is larger than 10 KB, see [Request body size](#request-body-size). The link is not read. |
+| 500 | DynamoDB failed, see [Server errors](#server-errors) |
 
 The 404 response is:
 
@@ -333,6 +335,7 @@ Content-Type: application/json
 | 400 | The body or `expiresInDays` is not acceptable. Nothing is changed. |
 | 404 | The code does not exist. No link is created. |
 | 413 | The request body is larger than 10 KB, see [Request body size](#request-body-size). Nothing is changed. |
+| 500 | DynamoDB failed, see [Server errors](#server-errors) |
 
 The body is checked first, so an invalid body returns 400 even if the code does not exist.
 
@@ -375,6 +378,7 @@ HTTP/1.1 204
 | 204 | The link was deleted. The response has no body. |
 | 404 | The code does not exist, has already been deleted or is not exactly 7 letters or digits, even if an alias link with that code exists |
 | 413 | The request body is larger than 10 KB, see [Request body size](#request-body-size). Nothing is deleted. |
+| 500 | DynamoDB failed, see [Server errors](#server-errors). Nothing is deleted if the failure happened before DynamoDB applied the delete. |
 
 The 404 response is:
 
@@ -415,6 +419,7 @@ Cache-Control: no-store
 | 404 | The code does not exist or the link was deleted, even if it had expired. Codes are case-sensitive. |
 | 410 | The link has expired |
 | 413 | The request body is larger than 10 KB, see [Request body size](#request-body-size). No click is counted. |
+| 500 | DynamoDB failed while reading the link, see [Server errors](#server-errors) |
 
 The click is counted before the redirect is sent. If counting fails, the failure is logged as a warning and the redirect is still returned. This includes a link that is deleted while it is being followed.
 
@@ -461,13 +466,176 @@ Each client can make 60 `POST /api/links` requests in any 60 second window. Furt
 ```
 
 - Requests that return 400, 409 or 413 count towards the limit. Requests that return 429 do not.
-- Only creating links is limited. The other endpoints, including `GET /api/links/{code}`, `PATCH` and `DELETE /api/links/{code}`, are not, and they still work when a client has used up its limit.
+- Only creating links is limited. The other endpoints, including `GET /api/links/{code}`, `PATCH` and `DELETE /api/links/{code}`, are not, and they still work when a client has used up its limit. The [user endpoints](#users) are not limited either.
 - A client is identified by its remote address. `X-Forwarded-For` is ignored, so behind a reverse proxy all users share the proxy's limit.
 - The limit is held in memory, so each application instance counts separately and a restart resets it.
 
+### Server errors
+
+If a DynamoDB request fails, for example because DynamoDB Local is not running or the credentials are not valid, the response is 500 on any endpoint that uses DynamoDB, including the [user endpoints](#users):
+
+```
+HTTP/1.1 500
+Content-Type: application/json
+
+{"error":"internal error"}
+```
+
+The failure and its stack trace are written to the application log. The response never contains a stack trace.
+
+A write that returns 500 may still have taken effect, if the failure happened after DynamoDB applied it. Check the state before retrying a write.
+
+## Users
+
+`/api/users` creates, reads, replaces and deletes users. Users are stored in the `users` table, see [Data storage](#data-storage). Like links, the user endpoints have no authentication and no ownership check, and they are not rate limited.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/users` | Create a user |
+| `GET /api/users/{userId}` | Read a user |
+| `PUT /api/users/{userId}` | Replace a user's `name` and `email` |
+| `DELETE /api/users/{userId}` | Permanently delete a user |
+
+There is no endpoint to list users.
+
+Each user has these fields:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `userId` | String | A random UUID, generated when the user is created. Cannot be changed. |
+| `name` | String | Required, not blank |
+| `email` | String | Required, see the rules below |
+| `createdAt` | String | ISO-8601 UTC time in whole seconds, set when the user is created. Cannot be changed. |
+
+`name` and `email` are required on `POST` and `PUT`. `PUT` replaces both fields, so send both. There is no partial update.
+
+The email check is only a shape check: exactly one `@`, a non-blank part before and after it, and no whitespace. It does not confirm that the address exists, and two users may have the same email.
+
+The `userId` in the path is not checked for form. Any value is looked up directly, and a value that does not exist returns 404.
+
+### Create a user
+
+`POST /api/users`
+
+```sh
+curl -i -X POST http://localhost:8081/api/users \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Asha Rao", "email": "asha@example.com"}'
+```
+
+```
+HTTP/1.1 201
+Content-Type: application/json
+
+{"userId":"5b1e9a0c-6d2f-4c8e-9a13-7f4d2e8b6c10","name":"Asha Rao","email":"asha@example.com","createdAt":"2026-12-27T10:15:30Z"}
+```
+
+### Read a user
+
+`GET /api/users/{userId}`
+
+```sh
+curl -i http://localhost:8081/api/users/5b1e9a0c-6d2f-4c8e-9a13-7f4d2e8b6c10
+```
+
+```
+HTTP/1.1 200
+Content-Type: application/json
+
+{"userId":"5b1e9a0c-6d2f-4c8e-9a13-7f4d2e8b6c10","name":"Asha Rao","email":"asha@example.com","createdAt":"2026-12-27T10:15:30Z"}
+```
+
+If the user does not exist, the response is 404:
+
+```json
+{"error":"user not found"}
+```
+
+### Replace a user
+
+`PUT /api/users/{userId}`
+
+Replaces `name` and `email`. The `userId` and `createdAt` are not changed.
+
+```sh
+curl -i -X PUT http://localhost:8081/api/users/5b1e9a0c-6d2f-4c8e-9a13-7f4d2e8b6c10 \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "Asha Sharma", "email": "asha.sharma@example.com"}'
+```
+
+```
+HTTP/1.1 200
+Content-Type: application/json
+
+{"userId":"5b1e9a0c-6d2f-4c8e-9a13-7f4d2e8b6c10","name":"Asha Sharma","email":"asha.sharma@example.com","createdAt":"2026-12-27T10:15:30Z"}
+```
+
+Validation runs before the lookup, so an invalid request returns 400 even if the user does not exist.
+
+### Delete a user
+
+`DELETE /api/users/{userId}`
+
+Permanently deletes the user. No request body is needed. A body of up to 10 KB is ignored, and a larger body returns 413.
+
+```sh
+curl -i -X DELETE http://localhost:8081/api/users/5b1e9a0c-6d2f-4c8e-9a13-7f4d2e8b6c10
+```
+
+```
+HTTP/1.1 204
+```
+
+A repeated delete returns 404 with `{"error":"user not found"}`.
+
+### User errors
+
+A request returns 400 when:
+
+- the body is missing, is not valid JSON or is not a JSON object
+- `name` is missing, is blank or is not a JSON string
+- `email` is missing, is blank, is not a JSON string or does not have the shape described above
+
+The body is checked first, then `name`, then `email`. For example, for the body `{"name": "Asha Rao", "email": "asha"}`:
+
+```
+HTTP/1.1 400
+Content-Type: application/json
+
+{"error":"email must be a valid email address"}
+```
+
+The other 400 messages are:
+
+```json
+{"error":"request body must be a JSON object with name and email"}
+```
+
+```json
+{"error":"name must be a non-blank string"}
+```
+
+| Endpoint | Status | When |
+| --- | --- | --- |
+| `POST /api/users` | 201 | The user was created |
+| `POST /api/users` | 400 | The body, `name` or `email` is not acceptable. Nothing is created. |
+| `GET /api/users/{userId}` | 200 | The user exists |
+| `GET /api/users/{userId}` | 404 | The user does not exist |
+| `PUT /api/users/{userId}` | 200 | The user was updated |
+| `PUT /api/users/{userId}` | 400 | The body, `name` or `email` is not acceptable. Nothing is changed. |
+| `PUT /api/users/{userId}` | 404 | The user does not exist. Nothing is created. |
+| `DELETE /api/users/{userId}` | 204 | The user was deleted. The response has no body. |
+| `DELETE /api/users/{userId}` | 404 | The user does not exist, including after an earlier delete |
+| Any | 413 | The request body is larger than 10 KB, see [Request body size](#request-body-size). Nothing is created, changed or deleted. |
+| Any | 500 | DynamoDB failed, see [Server errors](#server-errors) |
+
 ## Data storage
 
-All data is in one DynamoDB table, `shortener-links`, with on-demand billing.
+Data is kept in two DynamoDB tables with on-demand billing: `shortener-links` for links and `users` for users.
+
+### Links
+
+The `shortener-links` table:
 
 | Attribute | Type | Notes |
 | --- | --- | --- |
@@ -500,6 +668,30 @@ Expired links are never removed automatically, so that their analytics still wor
 
 There is no API to change a link's URL or code, or to remove an expiry.
 
+### Users
+
+The `users` table:
+
+| Attribute | Type | Notes |
+| --- | --- | --- |
+| `userId` | String | Partition key. A random UUID, generated when the user is created. |
+| `name` | String | The user's name |
+| `email` | String | The user's email. Not unique. |
+| `createdAt` | String | ISO-8601 UTC instant in whole seconds, set when the user is created |
+
+The application creates the table at startup, with `userId` as its only key, and waits for it to become active before it serves requests. An existing table is left as it is. If creation fails for any other reason, startup stops with an error containing:
+
+```
+Could not create DynamoDB table 'users'
+```
+
+- Creating a user is a single conditional `PutItem` that succeeds only if the `userId` is not in use. It cannot overwrite an existing user.
+- Reading a user is a single consistent `GetItem`.
+- Replacing a user is a single conditional `UpdateItem` that sets only `name` and `email`. It returns the stored item, so the response carries the original `createdAt`. It cannot create a user.
+- Deleting a user is a single conditional `DeleteItem`. It cannot create a user, so a repeated delete returns 404.
+
+Users have no TTL and no secondary index, and nothing in the application scans the table.
+
 ## Tests
 
 The tests start the application, so DynamoDB Local must be running at `app.dynamodb.endpoint`:
@@ -508,7 +700,7 @@ The tests start the application, so DynamoDB Local must be running at `app.dynam
 mvn test
 ```
 
-The tests share the `shortener-links` table with a locally running application. Some of them expect the codes `abcdefgh` and `abc-def` not to exist, so do not use these as aliases in the DynamoDB Local instance that the tests use.
+The tests share the `shortener-links` table with a locally running application. Some of them expect the codes `abcdefgh` and `abc-def` not to exist, so do not use these as aliases in the DynamoDB Local instance that the tests use. Tests for the user endpoints are not included yet.
 
 ## Code layout
 
@@ -522,9 +714,14 @@ The classes are in `src/main/java/dev/sravyav/shortener`.
 | `InvalidUrlException` | Signals a rejected URL |
 | `InvalidExpiryException` | Signals a rejected `expiresInDays` or a rejected body when changing an expiry |
 | `InvalidAliasException` | Signals a rejected `alias` |
-| `ApiExceptionHandler` | Turns invalid input into 400 responses |
+| `UserController` | The user endpoints |
+| `User` | A stored user: `userId`, `name`, `email` and `createdAt` |
+| `UserValidator` | Checks a user's `name` and `email`, and the request body |
+| `InvalidUserException` | Signals a rejected user `name` or `email` |
+| `ApiExceptionHandler` | Turns invalid input into 400 responses, and DynamoDB failures into 500 responses |
 | `BodySizeLimitFilter` | Rejects request bodies larger than 10 KB with 413 before any controller reads them. An oversized `POST /api/links` is counted by the create limit. |
 | `RateLimitInterceptor` | Per-client limit on creating links, also used by `BodySizeLimitFilter` |
 | `WebConfig` | Applies the rate limit to `/api/links` for `POST` only |
-| `LinkRepository` | Table creation and all DynamoDB access |
+| `LinkRepository` | Table creation and all DynamoDB access for links |
+| `UserRepository` | Table creation and all DynamoDB access for users |
 | `DynamoConfig` | DynamoDB client |
