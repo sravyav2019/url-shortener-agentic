@@ -41,8 +41,9 @@ public class OrchestratorApplication {
     }
 
     @Bean
-    Workspace workspace(@Value("${app.target-dir}") String targetDir, @Value("${app.runs-dir}") String runsDir) {
-        return new SandboxWorkspace(path(targetDir), path(runsDir));
+    Workspace workspace(@Value("${app.target-dir}") String targetDir, @Value("${app.runs-dir}") String runsDir,
+                        @Value("${app.sandbox:auto}") String sandbox) {
+        return new SandboxWorkspace(path(targetDir), path(runsDir), sandbox);
     }
 
     @Bean
@@ -64,7 +65,10 @@ public class OrchestratorApplication {
         Files.createDirectories(runs);
         Path file = runs.resolve("reviewer-token");
         if (!Files.exists(file)) {
-            Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            // Windows has no POSIX permissions: there the file inherits those of its folder.
+            if (runs.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            }
             Files.writeString(file, UUID.randomUUID().toString());
         }
         return new ReviewerToken(Files.readString(file).trim());

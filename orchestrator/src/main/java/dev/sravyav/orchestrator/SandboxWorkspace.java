@@ -11,8 +11,10 @@ import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Applies files to a throw-away copy and runs a fixed Maven command under macOS sandbox-exec:
- * no network beyond localhost, no access to the home directory except the copy and the Maven cache.
+ * Applies files to a throw-away copy and runs a fixed Maven command in a sandbox. On macOS that is
+ * sandbox-exec: no network beyond localhost, no access to the home directory except the copy and the
+ * Maven cache. Elsewhere (or with app.sandbox=docker) it is a Docker container that sees only the copy
+ * and a read-only Maven cache, and shares a network with nothing but its own DynamoDB Local.
  * This limits damage; it is not a hardened sandbox.
  */
 public class SandboxWorkspace implements Workspace {
@@ -24,9 +26,32 @@ public class SandboxWorkspace implements Workspace {
 
     private final Map<String, Process> running = new java.util.concurrent.ConcurrentHashMap<>();
 
+    static final String MAVEN_IMAGE = "maven:3.9-eclipse-temurin-21";
+    static final String DYNAMODB_IMAGE = "amazon/dynamodb-local";
+    static final String MAVEN_VOLUME = "orc-m2";
+
+    /** Waits for the database, then tests offline. A fixed script: nothing generated goes into it. */
+    private static final String DOCKER_BUILD = String.join("\n",
+            "i=0; until curl -s -o /dev/null http://localhost:8000 || [ $i -gt 60 ]; do i=$((i+1)); sleep 1; done",
+            "agent=$(ls /m2/org/mockito/mockito-core/*/mockito-core-*.jar 2>/dev/null | grep -v sources | sort -V | tail -1)",
+            "exec mvn -o -B -Dmaven.repo.local=/m2 -Daether.syncContext.named.factory=rwlock-local"
+                    + " ${agent:+-DargLine=-javaagent:$agent} -f /work/pom.xml test");
+
+    private final boolean docker;
+
     public SandboxWorkspace(Path target, Path runs) {
+        this(target, runs, "auto");
+    }
+
+    public SandboxWorkspace(Path target, Path runs, String sandbox) {
         this.target = target;
         this.runs = runs;
+        this.docker = switch (sandbox) {
+            case "auto" -> !System.getProperty("os.name").startsWith("Mac");
+            case "docker" -> true;
+            case "macos" -> false;
+            default -> throw new IllegalArgumentException("app.sandbox must be auto, docker or macos");
+        };
     }
 
     @Override
@@ -34,7 +59,7 @@ public class SandboxWorkspace implements Workspace {
         var files = new TreeMap<String, String>();
         try (var walk = Files.walk(target)) {
             for (Path p : walk.filter(Files::isRegularFile).toList()) {
-                String name = target.relativize(p).toString();
+                String name = target.relativize(p).toString().replace('\\', '/');
                 if (name.startsWith("src/") || name.equals("pom.xml") || name.equals("README.md")) {
                     files.put(name, Files.readString(p));
                 }
@@ -62,26 +87,8 @@ public class SandboxWorkspace implements Workspace {
             git(git, work, "add", "-A");
             String diff = git(git, work, "diff", "--cached");
 
-            Files.createDirectories(work.resolve("tmp"));
-            Path settings = Files.writeString(work.resolve("tmp/settings.xml"), "<settings/>");
-            Path profile = Files.writeString(run.resolve("sandbox.sb"), profile(work.toRealPath()));
-            var command = List.of("/usr/bin/sandbox-exec", "-f", profile.toString(), mvn(), "-o", "-B",
-                    "-s", settings.toString(), "-gs", settings.toString(),
-                    "-Dmaven.repo.local=" + home.resolve(".m2/repository"),
-                    "-Djansi.tmpdir=" + work.resolve("tmp"),
-                    "-Daether.syncContext.named.factory=rwlock-local", "-DargLine=" + mockitoAgent(),
-                    "-f", work.resolve("pom.xml").toString(), "test");
             Path log = run.resolve("build.log");
-            var builder = new ProcessBuilder(command).directory(work.toFile()).redirectErrorStream(true)
-                    .redirectOutput(log.toFile());
-            builder.environment().clear(); // no AWS variables or tokens reach generated code
-            builder.environment().put("PATH", "/usr/bin:/bin");
-            builder.environment().put("JAVA_HOME", System.getProperty("java.home"));
-            builder.environment().put("TMPDIR", work.resolve("tmp").toString());
-            builder.environment().put("HOME", work.toString());
-            // macOS sandbox rules do not match IPv4-mapped localhost addresses, so use plain IPv4.
-            builder.environment().put("JAVA_TOOL_OPTIONS", "-Djava.net.preferIPv4Stack=true");
-            Process process = builder.start();
+            Process process = docker ? startContainer(runId, work, log) : startSeatbelt(run, work, log);
             running.put(runId, process);
             if (!process.waitFor(5, TimeUnit.MINUTES)) {
                 stop(runId);
@@ -93,6 +100,73 @@ public class SandboxWorkspace implements Workspace {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Build cancelled", e);
+        } finally {
+            running.remove(runId);
+            if (docker) removeContainers(runId);
+        }
+    }
+
+    private Process startSeatbelt(Path run, Path work, Path log) throws IOException {
+            Files.createDirectories(work.resolve("tmp"));
+            Path settings = Files.writeString(work.resolve("tmp/settings.xml"), "<settings/>");
+            Path profile = Files.writeString(run.resolve("sandbox.sb"), profile(work.toRealPath()));
+            var command = List.of("/usr/bin/sandbox-exec", "-f", profile.toString(), mvn(), "-o", "-B",
+                    "-s", settings.toString(), "-gs", settings.toString(),
+                    "-Dmaven.repo.local=" + home.resolve(".m2/repository"),
+                    "-Djansi.tmpdir=" + work.resolve("tmp"),
+                    "-Daether.syncContext.named.factory=rwlock-local", "-DargLine=" + mockitoAgent(),
+                    "-f", work.resolve("pom.xml").toString(), "test");
+            var builder = new ProcessBuilder(command).directory(work.toFile()).redirectErrorStream(true)
+                    .redirectOutput(log.toFile());
+            builder.environment().clear(); // no AWS variables or tokens reach generated code
+            builder.environment().put("PATH", "/usr/bin:/bin");
+            builder.environment().put("JAVA_HOME", System.getProperty("java.home"));
+            builder.environment().put("TMPDIR", work.resolve("tmp").toString());
+            builder.environment().put("HOME", work.toString());
+            // macOS sandbox rules do not match IPv4-mapped localhost addresses, so use plain IPv4.
+            builder.environment().put("JAVA_TOOL_OPTIONS", "-Djava.net.preferIPv4Stack=true");
+            return builder.start();
+    }
+
+    /** The database gets no network; the build joins it, so each reaches only the other. */
+    private Process startContainer(String runId, Path work, Path log)
+            throws IOException, InterruptedException {
+        removeContainers(runId);
+        String database = "orc-ddb-" + runId;
+        docker("run", "-d", "--pull", "never", "--name", database, "--network", "none", DYNAMODB_IMAGE);
+        var command = new ArrayList<>(List.of("docker", "run", "--rm", "--pull", "never",
+                "--name", "orc-build-" + runId, "--network", "container:" + database,
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--memory", "3g", "--pids-limit", "1024",
+                "--mount", "type=bind,source=" + work.toRealPath() + ",target=/work",
+                "--mount", "type=volume,source=" + MAVEN_VOLUME + ",target=/m2,readonly",
+                "-e", "HOME=/tmp", "--entrypoint", "sh"));
+        if (work.getFileSystem().supportedFileAttributeViews().contains("unix")) { // keep it deletable
+            command.addAll(List.of("--user",
+                    Files.getAttribute(work, "unix:uid") + ":" + Files.getAttribute(work, "unix:gid")));
+        }
+        command.addAll(List.of(MAVEN_IMAGE, "-c", DOCKER_BUILD));
+        return new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+    }
+
+    private static void docker(String... args) throws IOException, InterruptedException {
+        var command = new ArrayList<>(List.of("docker"));
+        command.addAll(List.of(args));
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes());
+        if (process.waitFor() != 0) throw new IllegalStateException("docker failed: " + output);
+    }
+
+    private static void removeContainers(String runId) {
+        try {
+            new ProcessBuilder("docker", "rm", "-f", "orc-build-" + runId, "orc-ddb-" + runId)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start().waitFor(1, TimeUnit.MINUTES);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -103,6 +177,8 @@ public class SandboxWorkspace implements Workspace {
             process.descendants().forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
         }
+        // Killing the docker client leaves the container running.
+        if (process != null && docker) removeContainers(runId);
     }
 
     String profile(Path work) {
@@ -157,7 +233,8 @@ public class SandboxWorkspace implements Workspace {
 
     private static String git(Path gitDir, Path work, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<>(List.of("git", "--git-dir=" + gitDir, "--work-tree=" + work,
-                "-c", "core.hooksPath=/dev/null"));
+                "-c", "core.hooksPath=" + gitDir.resolveSibling("no-hooks"),
+                "-c", "core.autocrlf=false"));
         command.addAll(List.of(args));
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes());
@@ -181,7 +258,10 @@ public class SandboxWorkspace implements Workspace {
             Path dir = runs.resolve(runId).resolve(part);
             if (!Files.exists(dir)) continue;
             try (var walk = Files.walk(dir)) {
-                for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+                for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+                    p.toFile().setWritable(true); // Windows cannot delete git's read-only files
+                    Files.delete(p);
+                }
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

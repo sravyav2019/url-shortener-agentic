@@ -69,6 +69,10 @@
             <details><summary>How to roll back</summary><p>{{ v.rollback }}</p></details>
           }
         }
+        <div>
+          <label>Token <input type="password" [(ngModel)]="token" autocomplete="off" placeholder="from runs/reviewer-token" /></label>
+          <label>Your name <input [(ngModel)]="reviewer" autocomplete="off" /></label>
+        </div>
         <label>Reason <input [(ngModel)]="reason" size="50" /></label>
         <div>
           <button class="approve" (click)="decide(true)" [disabled]="sending() || !!missing()">Approve {{ w.id }}</button>
