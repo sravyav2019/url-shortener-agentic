@@ -35,7 +35,8 @@ public class UserController {
         UserValidator.UserInput input = validator.parse(body);
         String createdAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-            User user = new User(UUID.randomUUID().toString(), input.name(), input.email(), createdAt);
+            User user = user(UUID.randomUUID().toString(), input);
+            user.setCreatedAt(createdAt);
             if (repository.insert(user)) {
                 return ResponseEntity.status(HttpStatus.CREATED).body(user);
             }
@@ -57,7 +58,7 @@ public class UserController {
             @RequestBody(required = false) JsonNode body) {
         // Validation runs first, so an invalid request changes nothing.
         UserValidator.UserInput input = validator.parse(body);
-        Optional<User> updated = repository.update(userId, input.name(), input.email());
+        Optional<User> updated = repository.update(user(userId, input));
         if (updated.isEmpty()) {
             return notFound();
         }
@@ -70,6 +71,14 @@ public class UserController {
             return notFound();
         }
         return ResponseEntity.noContent().build();
+    }
+
+    private static User user(String userId, UserValidator.UserInput input) {
+        User user = new User();
+        user.setUserId(userId);
+        user.setName(input.name());
+        user.setEmail(input.email());
+        return user;
     }
 
     private static ResponseEntity<Map<String, String>> notFound() {

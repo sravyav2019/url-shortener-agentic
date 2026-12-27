@@ -113,9 +113,12 @@ public class Run {
 
     /** The sandbox has no internet, so everything the shortener's tests need is downloaded once, in a container. */
     static void fillMavenCache() throws Exception {
+        var pom = new java.util.zip.CRC32();
+        pom.update(Files.readAllBytes(ROOT.resolve("target/pom.xml")));
+        String ready = "/m2/.ready-" + Long.toHexString(pom.getValue());
         if (quiet(command("docker", "run", "--rm", "-v", "orc-m2:/m2", "--entrypoint", "test", MAVEN_IMAGE,
-                "-f", "/m2/.ready")) == 0) return;
-        System.out.println("first start: filling the sandbox Maven cache by running the shortener tests (a few minutes)");
+                "-f", ready)) == 0) return;
+        System.out.println("first start or new pom.xml: filling the sandbox Maven cache by running the shortener tests (a few minutes)");
         quiet(command("docker", "rm", "-f", "orc-prime-db", "orc-prime"));
         run(ROOT, command("docker", "run", "-d", "--name", "orc-prime-db", DYNAMODB_IMAGE));
         try {
@@ -124,7 +127,7 @@ public class Run {
                     "-v", "orc-m2:/m2", "--entrypoint", "sh", MAVEN_IMAGE, "-c",
                     "mkdir /tmp/w && cp -r /src/pom.xml /src/src /tmp/w && cd /tmp/w"
                             + " && mvn -q -B -Dmaven.repo.local=/m2 test > /tmp/test.log 2>&1"
-                            + " && touch /m2/.ready || { tail -n 60 /tmp/test.log; exit 1; }"));
+                            + " && touch " + ready + " || { tail -n 60 /tmp/test.log; exit 1; }"));
         } finally {
             quiet(command("docker", "rm", "-f", "orc-prime-db"));
         }

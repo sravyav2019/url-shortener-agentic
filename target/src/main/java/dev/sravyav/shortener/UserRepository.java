@@ -1,30 +1,29 @@
 package dev.sravyav.shortener;
 
 import java.time.Duration;
-import java.util.Map;
 import java.util.Optional;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Repository;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.waiters.WaiterOverrideConfiguration;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
+import software.amazon.awssdk.enhanced.dynamodb.DynamoDbTable;
+import software.amazon.awssdk.enhanced.dynamodb.Expression;
+import software.amazon.awssdk.enhanced.dynamodb.Key;
+import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
+import software.amazon.awssdk.enhanced.dynamodb.model.DeleteItemEnhancedRequest;
+import software.amazon.awssdk.enhanced.dynamodb.model.PutItemEnhancedRequest;
+import software.amazon.awssdk.enhanced.dynamodb.model.UpdateItemEnhancedRequest;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
-import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest;
-import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.DescribeTableRequest;
-import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
-import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
-import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.ResourceInUseException;
-import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
-import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
-import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 
 /** Stores users in a single DynamoDB table, which it creates at startup if absent. */
 @Repository
@@ -34,9 +33,14 @@ public class UserRepository implements InitializingBean {
     private static final Duration TABLE_WAIT = Duration.ofMinutes(2);
 
     private final DynamoDbClient client;
+    private final DynamoDbTable<User> table;
 
     public UserRepository(DynamoDbClient client) {
         this.client = client;
+        this.table = DynamoDbEnhancedClient.builder()
+                .dynamoDbClient(client)
+                .build()
+                .table(TABLE, TableSchema.fromBean(User.class));
     }
 
     /** Runs during bean initialisation, so the table is ready before the web server accepts requests. */
@@ -75,18 +79,11 @@ public class UserRepository implements InitializingBean {
 
     /** Stores a new user. Returns false, leaving the existing item untouched, if the userId is taken. */
     public boolean insert(User user) {
-        PutItemRequest request = PutItemRequest.builder()
-                .tableName(TABLE)
-                .item(Map.of(
-                        "userId", s(user.userId()),
-                        "name", s(user.name()),
-                        "email", s(user.email()),
-                        "createdAt", s(user.createdAt())))
-                .conditionExpression("attribute_not_exists(#userId)")
-                .expressionAttributeNames(Map.of("#userId", "userId"))
-                .build();
         try {
-            client.putItem(request);
+            table.putItem(PutItemEnhancedRequest.builder(User.class)
+                    .item(user)
+                    .conditionExpression(userIdCondition("attribute_not_exists"))
+                    .build());
             return true;
         } catch (ConditionalCheckFailedException e) {
             return false;
@@ -95,40 +92,21 @@ public class UserRepository implements InitializingBean {
 
     /** Reads a user with a consistent GetItem. Returns empty if the user does not exist. */
     public Optional<User> find(String userId) {
-        GetItemResponse response = client.getItem(GetItemRequest.builder()
-                .tableName(TABLE)
-                .key(key(userId))
-                .consistentRead(true)
-                .build());
-        if (!response.hasItem() || response.item().isEmpty()) {
-            return Optional.empty();
-        }
-        return Optional.of(toUser(response.item()));
+        return Optional.ofNullable(table.getItem(request -> request.key(key(userId)).consistentRead(true)));
     }
 
     /**
-     * Replaces name and email of an existing user. userId and createdAt are never changed. The condition
-     * stops an item being created for an unknown userId. ALL_NEW returns the stored item, so the response
-     * carries the stored createdAt. Returns empty if the user does not exist.
+     * Writes the fields that are set, here name and email, and leaves the others such as createdAt. The
+     * condition stops an item being created for an unknown userId. Returns the stored user, or empty if
+     * the user does not exist.
      */
-    public Optional<User> update(String userId, String name, String email) {
-        UpdateItemRequest request = UpdateItemRequest.builder()
-                .tableName(TABLE)
-                .key(key(userId))
-                .updateExpression("SET #name = :name, #email = :email")
-                .conditionExpression("attribute_exists(#userId)")
-                .expressionAttributeNames(Map.of(
-                        "#name", "name",
-                        "#email", "email",
-                        "#userId", "userId"))
-                .expressionAttributeValues(Map.of(
-                        ":name", s(name),
-                        ":email", s(email)))
-                .returnValues(ReturnValue.ALL_NEW)
-                .build();
+    public Optional<User> update(User changes) {
         try {
-            UpdateItemResponse response = client.updateItem(request);
-            return Optional.of(toUser(response.attributes()));
+            return Optional.of(table.updateItem(UpdateItemEnhancedRequest.builder(User.class)
+                    .item(changes)
+                    .ignoreNulls(true)
+                    .conditionExpression(userIdCondition("attribute_exists"))
+                    .build()));
         } catch (ConditionalCheckFailedException e) {
             return Optional.empty();
         }
@@ -136,34 +114,26 @@ public class UserRepository implements InitializingBean {
 
     /** Permanently deletes a user. Returns false if the user does not exist. */
     public boolean delete(String userId) {
-        DeleteItemRequest request = DeleteItemRequest.builder()
-                .tableName(TABLE)
-                .key(key(userId))
-                // Without this condition, DeleteItem would also succeed for an unknown userId.
-                .conditionExpression("attribute_exists(#userId)")
-                .expressionAttributeNames(Map.of("#userId", "userId"))
-                .build();
         try {
-            client.deleteItem(request);
+            // Without the condition, DeleteItem would also succeed for an unknown userId.
+            table.deleteItem(DeleteItemEnhancedRequest.builder()
+                    .key(key(userId))
+                    .conditionExpression(userIdCondition("attribute_exists"))
+                    .build());
             return true;
         } catch (ConditionalCheckFailedException e) {
             return false;
         }
     }
 
-    private static User toUser(Map<String, AttributeValue> item) {
-        return new User(
-                item.get("userId").s(),
-                item.get("name").s(),
-                item.get("email").s(),
-                item.get("createdAt").s());
+    private static Expression userIdCondition(String function) {
+        return Expression.builder()
+                .expression(function + "(#userId)")
+                .putExpressionName("#userId", "userId")
+                .build();
     }
 
-    private static Map<String, AttributeValue> key(String userId) {
-        return Map.of("userId", s(userId));
-    }
-
-    private static AttributeValue s(String value) {
-        return AttributeValue.builder().s(value).build();
+    private static Key key(String userId) {
+        return Key.builder().partitionValue(userId).build();
     }
 }
