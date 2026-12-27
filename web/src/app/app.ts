@@ -30,15 +30,16 @@ interface Event { seq: number; at: number; actor: string; node: string | null; t
 export class App {
   private http = inject(HttpClient);
 
-  token = '';
-  reviewer = '';
+  // Kept across page reloads: the token and open run for this tab only, the name for this browser.
+  token = sessionStorage.getItem('token') ?? '';
+  reviewer = localStorage.getItem('reviewer') ?? '';
   reason = '';
   text = '';
   scenario = 'greenfield';
   requirement = '';
   mode = 'claude';
   injectFailure = false;
-  runId = '';
+  runId = sessionStorage.getItem('runId') ?? '';
 
   run = signal<Run | null>(null);
   events = signal<Event[]>([]);
@@ -127,6 +128,9 @@ export class App {
   }
 
   private refresh() {
+    sessionStorage.setItem('token', this.token);
+    sessionStorage.setItem('runId', this.runId);
+    localStorage.setItem('reviewer', this.reviewer);
     this.http.get<Record<string, unknown>>('/api/metrics').subscribe({ next: (m) => this.metrics.set(m), error: () => {} });
     if (!this.runId) return;
     this.http.get<Run>(`/api/runs/${this.runId}`).subscribe({ next: (r) => this.show(r), error: (e) => this.fail(e) });

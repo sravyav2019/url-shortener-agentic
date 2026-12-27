@@ -125,10 +125,12 @@ public interface Models {
             Path prompt = work.resolve("prompt.txt");
             Path output = logs.resolve("model-" + agent + ".json");
             Files.writeString(prompt, user);
+            // A file, not an argument: Windows mangles arguments that contain quotes and newlines.
+            Path instructions = Files.writeString(work.resolve("system.txt"), system);
             // No tools: the agent can only return text. Safe mode also skips the person's plugins and hooks.
             var builder = new ProcessBuilder("claude", "-p", "--safe-mode", "--strict-mcp-config", "--tools", "",
                     "--no-session-persistence", "--output-format", "json", "--model", cliModel,
-                    "--effort", "medium", "--system-prompt", system)
+                    "--effort", "medium", "--system-prompt-file", instructions.toString())
                     .directory(work.toFile())
                     .redirectInput(prompt.toFile())
                     .redirectOutput(output.toFile())
@@ -146,6 +148,7 @@ public interface Models {
             } finally {
                 process.destroyForcibly();
                 Files.deleteIfExists(prompt);
+                Files.deleteIfExists(instructions);
                 Files.deleteIfExists(work);
             }
         }

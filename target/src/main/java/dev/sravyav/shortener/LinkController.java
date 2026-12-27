@@ -35,7 +35,10 @@ public class LinkController {
     private static final int MAX_EXPIRY_DAYS = 365;
     private static final String INVALID_EXPIRY_MESSAGE =
             "expiresInDays must be a whole number from 1 to " + MAX_EXPIRY_DAYS;
+    /** The form of generated codes. */
     private static final Pattern CODE = Pattern.compile("[0-9A-Za-z]{7}");
+    /** The form of chosen aliases. Every generated code matches it too. */
+    private static final Pattern ALIAS = Pattern.compile("[0-9A-Za-z-]{4,20}");
 
     private final SecureRandom random = new SecureRandom();
     private final LinkRepository repository;
@@ -49,8 +52,8 @@ public class LinkController {
         this.baseUrl = stripTrailingSlashes(baseUrl);
     }
 
-    /** expiresInDays is a raw node so that its JSON type can be checked before any coercion. */
-    public record CreateLinkRequest(String url, JsonNode expiresInDays) {}
+    /** expiresInDays and alias are raw nodes so that their JSON type can be checked before any coercion. */
+    public record CreateLinkRequest(String url, JsonNode expiresInDays, JsonNode alias) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record CreateLinkResponse(String code, String shortUrl, String expiresAt) {}
@@ -58,21 +61,47 @@ public class LinkController {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record AnalyticsResponse(String code, long clicks, String expiresAt) {}
 
+    /** expiresAt is omitted when the link has no expiry. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record LinkDetailsResponse(String code, String url, long clicks, String expiresAt) {}
+
     public record ExpiryResponse(String code, String expiresAt) {}
 
     @PostMapping("/api/links")
-    public ResponseEntity<CreateLinkResponse> create(@RequestBody(required = false) CreateLinkRequest request) {
+    public ResponseEntity<?> create(@RequestBody(required = false) CreateLinkRequest request) {
         String url = request == null ? null : request.url();
         validator.validate(url);
         Instant expiresAt = expiryFrom(request.expiresInDays());
+        String alias = aliasFrom(request.alias());
+        if (alias != null) {
+            // The insert is conditional, so only one of several concurrent claims can succeed.
+            return repository.insert(alias, url, expiresAt) ? created(alias, expiresAt) : aliasTaken();
+        }
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             String code = newCode();
             if (repository.insert(code, url, expiresAt)) {
-                return ResponseEntity.status(HttpStatus.CREATED)
-                        .body(new CreateLinkResponse(code, baseUrl + "/r/" + code, format(expiresAt)));
+                return created(code, expiresAt);
             }
         }
         throw new IllegalStateException("Could not generate a unique code in " + MAX_ATTEMPTS + " attempts");
+    }
+
+    /**
+     * Returns a link's code, URL, click count and expiry without counting a click. It only reads the item
+     * with a consistent GetItem and makes no write. Expired links return 410 with no URL or click details.
+     */
+    @GetMapping("/api/links/{code}")
+    public ResponseEntity<?> details(@PathVariable("code") String code) {
+        Optional<LinkRepository.Link> link = findLink(code);
+        if (link.isEmpty()) {
+            return notFound();
+        }
+        LinkRepository.Link found = link.get();
+        if (found.isExpiredAt(Instant.now())) {
+            return expired();
+        }
+        return ResponseEntity.ok(new LinkDetailsResponse(
+                found.code(), found.url(), found.clicks(), format(found.expiresAt())));
     }
 
     /**
@@ -91,7 +120,11 @@ public class LinkController {
             throw new InvalidExpiryException(INVALID_EXPIRY_MESSAGE);
         }
         Instant expiresAt = expiryFrom(days);
-        if (!CODE.matcher(code).matches() || !repository.updateExpiry(code, expiresAt)) {
+        // Codes of the generated form go straight to the conditional update. Any other code is read first,
+        // so that no write is attempted for an absent one. The update stays conditional in both cases,
+        // because the link may be removed after the read.
+        boolean mayExist = CODE.matcher(code).matches() || findLink(code).isPresent();
+        if (!mayExist || !repository.updateExpiry(code, expiresAt)) {
             return notFound();
         }
         return ResponseEntity.ok(new ExpiryResponse(code, format(expiresAt)));
@@ -99,7 +132,8 @@ public class LinkController {
 
     /**
      * Permanently deletes a link, expired or not, and its click count. There is no ownership check: anyone
-     * who knows the code can delete the link. Any request body is ignored.
+     * who knows the code can delete the link. Any request body is ignored. Only codes of exactly 7 letters
+     * or digits are accepted, so alias links of any other form cannot be deleted through the API.
      */
     @DeleteMapping("/api/links/{code}")
     public ResponseEntity<?> delete(@PathVariable("code") String code) {
@@ -139,8 +173,9 @@ public class LinkController {
                 new AnalyticsResponse(code, link.get().clicks(), format(link.get().expiresAt())));
     }
 
+    /** Finds a link by generated code or alias. A code of any other form makes no DynamoDB call. */
     private Optional<LinkRepository.Link> findLink(String code) {
-        return CODE.matcher(code).matches() ? repository.find(code) : Optional.empty();
+        return ALIAS.matcher(code).matches() ? repository.find(code) : Optional.empty();
     }
 
     /** Returns null, meaning no expiry, only if the field was omitted. An explicit JSON null is a NullNode. */
@@ -156,6 +191,17 @@ public class LinkController {
         return Instant.now().truncatedTo(ChronoUnit.SECONDS).plus(Duration.ofDays(days.intValue()));
     }
 
+    /** Returns null, meaning a generated code, only if the field was omitted. The value is never trimmed. */
+    private static String aliasFrom(JsonNode alias) {
+        if (alias == null) {
+            return null;
+        }
+        if (!alias.isString() || !ALIAS.matcher(alias.stringValue()).matches()) {
+            throw new InvalidAliasException("alias must be 4 to 20 letters, digits or hyphens");
+        }
+        return alias.stringValue();
+    }
+
     private static String format(Instant expiresAt) {
         return expiresAt == null ? null : expiresAt.toString();
     }
@@ -166,6 +212,17 @@ public class LinkController {
             code.append(ALPHABET.charAt(random.nextInt(ALPHABET.length())));
         }
         return code.toString();
+    }
+
+    private ResponseEntity<?> created(String code, Instant expiresAt) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(new CreateLinkResponse(code, baseUrl + "/r/" + code, format(expiresAt)));
+    }
+
+    private static ResponseEntity<?> aliasTaken() {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("error", "alias is already taken"));
     }
 
     private static ResponseEntity<Map<String, String>> notFound() {

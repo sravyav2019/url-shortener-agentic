@@ -8,3 +8,4 @@ web/.angular/
 *.log
 .idea/
 scenarios/recordings/
+target-greenfield/target/

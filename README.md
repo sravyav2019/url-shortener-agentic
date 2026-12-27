@@ -11,7 +11,7 @@ The product it built, and then changed three times, is a working URL shortener.
 | **Dashboard** | Angular |
 | **Models** | Claude Opus 5.6 or a local open model |
 
-**Contents:** [Architecture](#architecture) · [Results](#results) · [Quick look](#quick-look-the-shortener-only) · [Full setup](#full-setup) · [Run](#run-the-orchestrator) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Limits](#known-limits)
+**Contents:** [Architecture](#architecture) · [Results](#results) · [Any OS](#run-on-windows-macos-or-linux) · [Quick look](#quick-look-the-shortener-only) · [Full setup](#full-setup) · [Run](#run-the-orchestrator) · [Tests](#tests) · [Troubleshooting](#troubleshooting) · [Limits](#known-limits)
 
 More detail: [architecture](docs/ARCHITECTURE.md) · [engineering summary](docs/SUMMARY.md) · [requirement coverage](docs/REQUIREMENTS_TRACE.md) · [shortener API](target/README.md)
 
@@ -83,6 +83,21 @@ Each release was also checked by hand against AWS DynamoDB. The greenfield run n
 
 Overall 4 of 10 runs succeeded: 4 of 4 with Claude, 0 of 6 with the local 7b model, whose code never passed the build. No failed run changed `target/`. See the [engineering summary](docs/SUMMARY.md) for what went wrong and why.
 
+## Run on Windows, macOS or Linux
+
+Needs JDK 21 or newer, Maven, Docker (running) and Node.js. No AWS account: data is kept in DynamoDB Local in Docker. To start runs you also need Claude Code, signed in (mode `claude`).
+
+```sh
+java scripts/Run.java start     # first start downloads images and dependencies
+java scripts/Run.java stop      # data is kept
+```
+
+This starts the shortener (:8081), the orchestrator (:8080) and the dashboard (http://localhost:4200). Paste the contents of `runs/reviewer-token` into the **Token** box, then follow steps 4 to 7 of [Run the orchestrator](#run-the-orchestrator). After approving a release, run `stop` and `start` again to run the new shortener. Logs are in `runs/`.
+
+Options: `--no-web` skips the dashboard, `--aws` uses AWS DynamoDB as described in [Full setup](#full-setup).
+
+Generated code is tested in a Docker container that sees only a copy of the project and a read-only Maven cache, and has no network except its own DynamoDB Local. On macOS `sandbox-exec` is used instead; set `app.sandbox=docker` to use Docker there too.
+
 ## Quick look: the shortener only
 
 Needs JDK 21, Maven and Docker. No AWS account and no AI model.
@@ -110,7 +125,7 @@ Stop the application with Ctrl-C and the database with `docker stop ddb`. If you
 
 ## Full setup
 
-The orchestrator needs **macOS**, because generated code is tested inside `sandbox-exec`.
+These are the original macOS instructions, with data in AWS. For Windows or Linux, see [Run on Windows, macOS or Linux](#run-on-windows-macos-or-linux).
 
 1. **Tools.** Install Homebrew's JDK 21 and Maven, Node.js, Python 3 and the AWS CLI.
    ```sh
@@ -177,7 +192,7 @@ scripts/orc.py metrics
 DynamoDB Local must be running on port 8000; `scripts/start.sh` starts it.
 
 ```sh
-mvn -f orchestrator/pom.xml test   # 18 tests: graph, approvals, retry, repair, rollback, re-planning, sandbox
+mvn -f orchestrator/pom.xml test   # 19 tests, one per sandbox is skipped on the other OS; run Run.java start once first
 mvn -f target/pom.xml test         # 215 generated tests: API, expiry, deletion, races, failures, rate limit
 ```
 
@@ -208,7 +223,7 @@ Logs are in `runs/`.
 
 ## Known limits
 
-- One machine and one orchestrator process. Runs only on macOS.
+- One machine and one orchestrator process.
 - The sandbox limits what generated code can do; it is not a hardened sandbox.
 - DynamoDB Local listens on all network interfaces, so use a trusted network.
 - The reviewer token is shared and the name is typed in, so an approval does not prove who made it.
